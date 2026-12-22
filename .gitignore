@@ -1,0 +1,6 @@
+/bin/
+/reports/
+/configs/config.json
+.env
+*.env.local
+.vscode/

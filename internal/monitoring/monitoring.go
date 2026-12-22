@@ -1,0 +1,74 @@
+package monitoring
+
+import (
+	"context"
+	"log/slog"
+	"time"
+)
+
+type Collector interface {
+	Run(ctx context.Context) error
+}
+
+type Query struct {
+	Name       string `json:"name"`
+	Namespace  string `json:"namespace"`
+	Expression string `json:"expression"`
+}
+
+type RangeQuery struct {
+	Query
+	Start time.Time
+	End   time.Time
+	Step  time.Duration
+}
+
+type Sample struct {
+	Timestamp float64 `json:"timestamp"`
+	Value     string  `json:"value"`
+}
+
+type Series struct {
+	Labels map[string]string `json:"labels"`
+	Values []Sample          `json:"values"`
+}
+
+type Result struct {
+	Query  Query    `json:"query"`
+	Series []Series `json:"series"`
+}
+
+type Report struct {
+	Start   time.Time `json:"start"`
+	End     time.Time `json:"end"`
+	Step    string    `json:"step"`
+	Results []Result  `json:"results"`
+}
+
+type metricSource interface {
+	QueryRange(ctx context.Context, query RangeQuery) ([]Series, error)
+}
+
+type reportWriter interface {
+	Write(ctx context.Context, report Report) (string, error)
+}
+
+type collector struct {
+	source   metricSource
+	writer   reportWriter
+	queries  []Query
+	lookback time.Duration
+	step     time.Duration
+	logger   *slog.Logger
+}
+
+func NewCollector(source metricSource, writer reportWriter, queries []Query, lookback, step time.Duration, logger *slog.Logger) Collector {
+	return &collector{
+		source:   source,
+		writer:   writer,
+		queries:  append([]Query(nil), queries...),
+		lookback: lookback,
+		step:     step,
+		logger:   logger,
+	}
+}

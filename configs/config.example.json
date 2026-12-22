@@ -1,0 +1,29 @@
+{
+  "calendar": {
+    "timezone": "Europe/Moscow",
+    "holidays": [],
+    "workdays": []
+  },
+  "instances": {
+    "enabled": true,
+    "dry_run": true,
+    "management_id": "00000000-0000-0000-0000-000000000001",
+    "server_ids": ["00000000-0000-0000-0000-000000000002"],
+    "schedule": { "interval": "5m", "timeout": "2m" }
+  },
+  "metrics": {
+    "enabled": false,
+    "endpoint": "https://cloud.vk.ru/monitoring/query/v2",
+    "schedule": { "interval": "1h", "timeout": "3m" },
+    "lookback": "2h",
+    "step": "1m",
+    "output_dir": "reports",
+    "queries": [
+      {
+        "name": "cpu-user",
+        "namespace": "default",
+        "expression": "cpu_usage_user{vm_uuid=\"00000000-0000-0000-0000-000000000002\"}"
+      }
+    ]
+  }
+}

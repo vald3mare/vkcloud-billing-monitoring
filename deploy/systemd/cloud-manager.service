@@ -1,0 +1,24 @@
+[Unit]
+Description=VK Cloud Manager
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=cloud-manager
+Group=cloud-manager
+EnvironmentFile=/etc/cloud-manager/credentials.env
+WorkingDirectory=/var/lib/cloud-manager
+ExecStart=/usr/local/bin/cloud-manager -config /etc/cloud-manager/config.json
+Restart=on-failure
+RestartSec=10s
+TimeoutStopSec=30s
+StateDirectory=cloud-manager
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,21 @@
+image: golang:1.25
+
+stages:
+  - test
+  - build
+
+test:
+  stage: test
+  script:
+    - go test ./...
+    - go vet ./...
+
+build:
+  stage: build
+  script:
+    - mkdir -p bin
+    - CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o bin/cloud-manager ./cmd/cloud-manager
+  artifacts:
+    paths:
+      - bin/cloud-manager
+    expire_in: 7 days
