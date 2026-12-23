@@ -8,6 +8,7 @@ import (
 type Calendar interface {
 	IsWorkday(now time.Time) bool
 	IsWorkingTime(now time.Time) bool
+	IsWorkingTimeFor(serverID string, now time.Time) bool
 }
 
 type WorkHours struct {
@@ -21,13 +22,14 @@ type workInterval struct {
 }
 
 type calendar struct {
-	location *time.Location
-	holidays map[string]struct{}
-	workdays map[string]struct{}
-	hours    *workInterval
+	location  *time.Location
+	holidays  map[string]struct{}
+	workdays  map[string]struct{}
+	hours     *workInterval
+	overrides map[string]workInterval
 }
 
-func NewCalendar(timezone string, holidays, workdays []string, hours *WorkHours) (Calendar, error) {
+func NewCalendar(timezone string, holidays, workdays []string, hours *WorkHours, serverHours map[string]WorkHours) (Calendar, error) {
 	location, err := time.LoadLocation(timezone)
 	if err != nil {
 		return nil, fmt.Errorf("load timezone: %w", err)
@@ -49,5 +51,13 @@ func NewCalendar(timezone string, holidays, workdays []string, hours *WorkHours)
 	if err != nil {
 		return nil, fmt.Errorf("calendar.work_hours: %w", err)
 	}
-	return &calendar{location: location, holidays: closed, workdays: opened, hours: interval}, nil
+	overrides := make(map[string]workInterval, len(serverHours))
+	for id, hours := range serverHours {
+		override, err := parseWorkHours(&hours)
+		if err != nil {
+			return nil, fmt.Errorf("instances.work_hours[%q]: %w", id, err)
+		}
+		overrides[id] = *override
+	}
+	return &calendar{location: location, holidays: closed, workdays: opened, hours: interval, overrides: overrides}, nil
 }

@@ -6,15 +6,31 @@ import (
 )
 
 func (c *calendar) IsWorkingTime(now time.Time) bool {
+	return c.isWorkingTime(now, c.hours)
+}
+
+func (c *calendar) IsWorkingTimeFor(serverID string, now time.Time) bool {
+	if override, ok := c.overrides[serverID]; ok {
+		return c.isWorkingTime(now, &override)
+	}
+	return c.IsWorkingTime(now)
+}
+
+func (c *calendar) isWorkingTime(now time.Time, hours *workInterval) bool {
 	local := now.In(c.location)
 	if !c.isWorkday(local) {
 		return false
 	}
-	if c.hours == nil {
+	if hours == nil {
 		return true
 	}
 	minute := local.Hour()*60 + local.Minute()
-	return c.hours.start <= minute && minute < c.hours.end
+	return hours.start <= minute && minute < hours.end
+}
+
+func (h WorkHours) Validate() error {
+	_, err := parseWorkHours(&h)
+	return err
 }
 
 func parseWorkHours(hours *WorkHours) (*workInterval, error) {

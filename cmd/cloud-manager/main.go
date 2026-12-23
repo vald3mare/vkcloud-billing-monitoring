@@ -68,7 +68,7 @@ func run(logger *slog.Logger) error {
 		return fmt.Errorf("load config: %w", err)
 	}
 
-	cal, err := calendar.NewCalendar(cfg.Calendar.Timezone, cfg.Calendar.Holidays, cfg.Calendar.Workdays, cfg.Calendar.WorkHours)
+	cal, err := calendar.NewCalendar(cfg.Calendar.Timezone, cfg.Calendar.Holidays, cfg.Calendar.Workdays, cfg.Calendar.WorkHours, cfg.Instances.WorkHours)
 	if err != nil {
 		return err
 	}

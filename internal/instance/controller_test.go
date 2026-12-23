@@ -8,15 +8,37 @@ import (
 	"reflect"
 	"testing"
 	"time"
+
+	"cloud-manager/internal/calendar"
 )
 
 type fakeCalendar bool
 
-func (c fakeCalendar) IsWorkingTime(time.Time) bool { return bool(c) }
+func (c fakeCalendar) IsWorkingTimeFor(string, time.Time) bool { return bool(c) }
 
 type fakeProvider struct {
 	states  map[string]Server
 	actions []string
+}
+
+func TestControllerReconcilesDifferentSchedulesInTheSameCycle(t *testing.T) {
+	cal, err := calendar.NewCalendar("Europe/Moscow", nil, nil, &calendar.WorkHours{Start: "07:30", End: "18:30"},
+		map[string]calendar.WorkHours{"late": {Start: "10:00", End: "22:00"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider := &fakeProvider{states: map[string]Server{
+		"default": {ID: "default", Status: StatusActive},
+		"late":    {ID: "late", Status: StatusShutoff},
+	}}
+	controller := NewController(provider, cal, []string{"default", "late"}, false, slog.New(slog.NewTextHandler(io.Discard, nil))).(*controller)
+	now := time.Date(2026, 12, 22, 15, 30, 0, 0, time.UTC)
+	if err := controller.runAt(context.Background(), now); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"stop:default", "start:late"}; !reflect.DeepEqual(provider.actions, want) {
+		t.Fatalf("got %v, want %v", provider.actions, want)
+	}
 }
 
 func (f *fakeProvider) Get(_ context.Context, id string) (Server, error) {

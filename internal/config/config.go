@@ -26,11 +26,12 @@ type Calendar struct {
 }
 
 type Instances struct {
-	Enabled      bool     `json:"enabled"`
-	DryRun       bool     `json:"dry_run"`
-	ManagementID string   `json:"management_id"`
-	ServerIDs    []string `json:"server_ids"`
-	Schedule     Schedule `json:"schedule"`
+	Enabled      bool                          `json:"enabled"`
+	DryRun       bool                          `json:"dry_run"`
+	ManagementID string                        `json:"management_id"`
+	ServerIDs    []string                      `json:"server_ids"`
+	WorkHours    map[string]calendar.WorkHours `json:"work_hours,omitempty"`
+	Schedule     Schedule                      `json:"schedule"`
 }
 
 type Metrics struct {

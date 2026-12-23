@@ -6,7 +6,7 @@ import (
 )
 
 func TestCalendar(t *testing.T) {
-	cal, err := NewCalendar("Europe/Moscow", []string{"2026-12-21"}, []string{"2026-12-19"}, nil)
+	cal, err := NewCalendar("Europe/Moscow", []string{"2026-12-21"}, []string{"2026-12-19"}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -36,13 +36,13 @@ func TestCalendar(t *testing.T) {
 }
 
 func TestConflictingDates(t *testing.T) {
-	if _, err := NewCalendar("UTC", []string{"2026-12-21"}, []string{"2026-12-21"}, nil); err == nil {
+	if _, err := NewCalendar("UTC", []string{"2026-12-21"}, []string{"2026-12-21"}, nil, nil); err == nil {
 		t.Fatal("expected conflict error")
 	}
 }
 
 func TestIsWorkingTime(t *testing.T) {
-	cal, err := NewCalendar("Europe/Moscow", []string{"2026-12-21"}, []string{"2026-12-19"}, &WorkHours{Start: "07:30", End: "18:30"})
+	cal, err := NewCalendar("Europe/Moscow", []string{"2026-12-21"}, []string{"2026-12-19"}, &WorkHours{Start: "07:30", End: "18:30"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,6 +76,51 @@ func TestIsWorkingTime(t *testing.T) {
 	}
 }
 
+func TestServerWorkHoursUseLocalWorkdays(t *testing.T) {
+	cal, err := NewCalendar("Europe/Moscow", []string{"2026-12-21"}, []string{"2026-12-19"},
+		&WorkHours{Start: "07:30", End: "18:30"}, map[string]WorkHours{"late": {Start: "10:00", End: "22:00"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		timestamp     string
+		defaultHours  bool
+		overrideHours bool
+	}{
+		{"2026-12-22T06:59:59Z", true, false},
+		{"2026-12-22T07:00:00Z", true, true},
+		{"2026-12-22T18:59:59Z", false, true},
+		{"2026-12-22T19:00:00Z", false, false},
+		{"2026-12-21T09:00:00Z", false, false},
+		{"2026-12-20T09:00:00Z", false, false},
+		{"2026-12-19T07:00:00Z", true, true},
+	} {
+		t.Run(tc.timestamp, func(t *testing.T) {
+			now, err := time.Parse(time.RFC3339, tc.timestamp)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := cal.IsWorkingTimeFor("default", now); got != tc.defaultHours {
+				t.Errorf("default work hours = %t, want %t", got, tc.defaultHours)
+			}
+			if got := cal.IsWorkingTimeFor("late", now); got != tc.overrideHours {
+				t.Errorf("override work hours = %t, want %t", got, tc.overrideHours)
+			}
+		})
+	}
+}
+
+func TestServerWorkHoursWithoutGlobalInterval(t *testing.T) {
+	cal, err := NewCalendar("UTC", nil, nil, nil, map[string]WorkHours{"early": {Start: "07:30", End: "11:30"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 22, 23, 0, 0, 0, time.UTC)
+	if !cal.IsWorkingTimeFor("default", now) || cal.IsWorkingTimeFor("early", now) {
+		t.Fatal("expected a full workday for the default and a closed interval for the override")
+	}
+}
+
 func TestWorkHoursValidation(t *testing.T) {
 	for _, tc := range []struct {
 		name, start, end string
@@ -95,9 +140,14 @@ func TestWorkHoursValidation(t *testing.T) {
 		{"overnight", "18:30", "07:30", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := NewCalendar("UTC", nil, nil, &WorkHours{Start: tc.start, End: tc.end})
+			hours := WorkHours{Start: tc.start, End: tc.end}
+			_, err := NewCalendar("UTC", nil, nil, &hours, nil)
 			if (err == nil) != tc.valid {
 				t.Fatalf("unexpected validation result: %v", err)
+			}
+			_, err = NewCalendar("UTC", nil, nil, nil, map[string]WorkHours{"vm": hours})
+			if (err == nil) != tc.valid {
+				t.Fatalf("unexpected override validation result: %v", err)
 			}
 		})
 	}

@@ -50,7 +50,7 @@ type serverProvider interface {
 }
 
 type workingTimeCalendar interface {
-	IsWorkingTime(now time.Time) bool
+	IsWorkingTimeFor(serverID string, now time.Time) bool
 }
 
 type controller struct {

@@ -5,6 +5,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"cloud-manager/internal/calendar"
 )
 
 var uuid = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
@@ -18,25 +20,8 @@ func (c *Config) validate() error {
 		return err
 	}
 	if c.Instances.Enabled {
-		if err := validateSchedule(c.Instances.Schedule); err != nil {
-			return fmt.Errorf("instances.schedule: %w", err)
-		}
-		management := strings.ToLower(c.Instances.ManagementID)
-		if !uuid.MatchString(management) {
-			return fmt.Errorf("instances.management_id must be a VM UUID")
-		}
-		c.Instances.ManagementID = management
-		seen := map[string]bool{management: true}
-		if len(c.Instances.ServerIDs) == 0 {
-			return fmt.Errorf("instances.server_ids allowlist is empty")
-		}
-		for i, original := range c.Instances.ServerIDs {
-			id := strings.ToLower(original)
-			if !uuid.MatchString(id) || seen[id] {
-				return fmt.Errorf("invalid, duplicate or protected instance ID: %q", original)
-			}
-			seen[id] = true
-			c.Instances.ServerIDs[i] = id
+		if err := c.Instances.validate(); err != nil {
+			return err
 		}
 	}
 	if c.Metrics.Enabled {
@@ -63,6 +48,48 @@ func (c *Config) validate() error {
 	if c.Billing.Enabled {
 		return c.Billing.validate()
 	}
+	return nil
+}
+
+func (i *Instances) validate() error {
+	if err := validateSchedule(i.Schedule); err != nil {
+		return fmt.Errorf("instances.schedule: %w", err)
+	}
+	management := strings.ToLower(i.ManagementID)
+	if !uuid.MatchString(management) {
+		return fmt.Errorf("instances.management_id must be a VM UUID")
+	}
+	i.ManagementID = management
+	seen := map[string]bool{management: true}
+	if len(i.ServerIDs) == 0 {
+		return fmt.Errorf("instances.server_ids allowlist is empty")
+	}
+	for index, original := range i.ServerIDs {
+		id := strings.ToLower(original)
+		if !uuid.MatchString(id) || seen[id] {
+			return fmt.Errorf("invalid, duplicate or protected instance ID: %q", original)
+		}
+		seen[id] = true
+		i.ServerIDs[index] = id
+	}
+	if len(i.WorkHours) == 0 {
+		return nil
+	}
+	overrides := make(map[string]calendar.WorkHours, len(i.WorkHours))
+	for original, hours := range i.WorkHours {
+		id := strings.ToLower(original)
+		if id == management || !seen[id] {
+			return fmt.Errorf("instances.work_hours[%q] must reference a UUID in instances.server_ids", original)
+		}
+		if _, exists := overrides[id]; exists {
+			return fmt.Errorf("duplicate instance UUID in instances.work_hours: %q", original)
+		}
+		if err := hours.Validate(); err != nil {
+			return fmt.Errorf("instances.work_hours[%q]: %w", original, err)
+		}
+		overrides[id] = hours
+	}
+	i.WorkHours = overrides
 	return nil
 }
 

@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -60,13 +61,51 @@ func TestCalendarConfigurationCompatibility(t *testing.T) {
 			if got := cfg.Metrics.Queries[0].Namespace; got != "default" {
 				t.Fatalf("default namespace = %q, want default", got)
 			}
-			cal, err := calendar.NewCalendar(cfg.Calendar.Timezone, cfg.Calendar.Holidays, cfg.Calendar.Workdays, cfg.Calendar.WorkHours)
+			cal, err := calendar.NewCalendar(cfg.Calendar.Timezone, cfg.Calendar.Holidays, cfg.Calendar.Workdays, cfg.Calendar.WorkHours, cfg.Instances.WorkHours)
 			if err != nil {
 				t.Fatal(err)
 			}
 			start := time.Date(2026, 12, 22, 4, 30, 0, 0, time.UTC)
 			if !cal.IsWorkingTime(start) || cal.IsWorkingTime(start.Add(-time.Minute)) == tc.configured {
 				t.Fatal("unexpected working time around 07:30")
+			}
+		})
+	}
+}
+
+func TestInstanceWorkHoursConfiguration(t *testing.T) {
+	const (
+		managementID = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+		serverID     = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+		hours        = `{"start":"10:00","end":"22:00"}`
+	)
+	for _, tc := range []struct {
+		name, workHours, wantError string
+	}{
+		{"normalized UUID", `"` + strings.ToUpper(serverID) + `":` + hours, ""},
+		{"unmanaged UUID", `"cccccccc-cccc-cccc-cccc-cccccccccccc":` + hours, "instances.server_ids"},
+		{"management UUID", `"` + managementID + `":` + hours, "instances.server_ids"},
+		{"invalid UUID", `"worker":` + hours, "instances.server_ids"},
+		{"duplicate UUID", `"` + serverID + `":` + hours + `,"` + strings.ToUpper(serverID) + `":` + hours, "duplicate"},
+		{"overnight", `"` + serverID + `":{"start":"22:00","end":"10:00"}`, "start must be before end"},
+		{"null interval", `"` + serverID + `":null`, "expected HH:MM"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			payload := `{"instances":{"enabled":true,"management_id":"` + managementID +
+				`","server_ids":["` + serverID + `"],"work_hours":{` + tc.workHours + `}}}`
+			path := filepath.Join(t.TempDir(), "config.json")
+			if err := os.WriteFile(path, []byte(payload), 0600); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := Load(path)
+			if tc.wantError != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantError) {
+					t.Fatalf("got %v, want %q", err, tc.wantError)
+				}
+				return
+			}
+			if err != nil || len(cfg.Instances.WorkHours) != 1 || cfg.Instances.WorkHours[serverID].Start != "10:00" {
+				t.Fatalf("unexpected normalized configuration: %+v, %v", cfg.Instances.WorkHours, err)
 			}
 		})
 	}

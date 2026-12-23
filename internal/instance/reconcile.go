@@ -8,13 +8,16 @@ import (
 )
 
 func (c *controller) Run(ctx context.Context) error {
-	workingTime := c.calendar.IsWorkingTime(time.Now())
+	return c.runAt(ctx, time.Now())
+}
+
+func (c *controller) runAt(ctx context.Context, now time.Time) error {
 	var failures []error
 	for _, id := range c.ids {
 		if err := ctx.Err(); err != nil {
 			return errors.Join(append(failures, err)...)
 		}
-		if err := c.reconcile(ctx, id, workingTime); err != nil {
+		if err := c.reconcile(ctx, id, c.calendar.IsWorkingTimeFor(id, now)); err != nil {
 			failures = append(failures, fmt.Errorf("server %s: %w", id, err))
 		}
 	}
