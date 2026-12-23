@@ -34,12 +34,30 @@ func run(logger *slog.Logger) error {
 	once := flag.Bool("once", false, "run enabled jobs once and exit")
 	dryRun := flag.Bool("dry-run", false, "force dry run for VM management")
 	check := flag.Bool("check-config", false, "validate configuration and calendar without contacting the cloud")
-	var billingMonth *string
+	var billingMonth, reportWeek, reportMonth *string
 	flag.Func("billing-month", "generate only the billing report for YYYY-MM", func(value string) error {
 		billingMonth = &value
 		return nil
 	})
+	flag.Func("report-week", "generate reports for a closed week starting YYYY-MM-DD", func(value string) error {
+		reportWeek = &value
+		return nil
+	})
+	flag.Func("report-month", "generate reports for a closed month YYYY-MM", func(value string) error {
+		reportMonth = &value
+		return nil
+	})
 	flag.Parse()
+
+	if reportWeek != nil || reportMonth != nil {
+		if billingMonth != nil || (reportWeek != nil && reportMonth != nil) {
+			return fmt.Errorf("select one report period flag")
+		}
+		if reportWeek != nil {
+			return runCalendarReport(logger, *path, *reportWeek, true, *check)
+		}
+		return runCalendarReport(logger, *path, *reportMonth, false, *check)
+	}
 
 	if billingMonth != nil {
 		return runBillingMonth(logger, *path, *billingMonth, *check)
@@ -82,24 +100,6 @@ func run(logger *slog.Logger) error {
 		})
 	}
 
-	if cfg.Metrics.Enabled {
-		writer := reporting.NewWriter(cfg.Metrics.OutputDir)
-		if cfg.Reports != nil {
-			writer = reporting.NewArchiveWriter(cfg.Metrics.OutputDir)
-		}
-		snapshots := monitoring.NewCollector(cloud, writer, cfg.Metrics.Queries, cfg.Metrics.Lookback.Value(), cfg.Metrics.Step.Value(), logger)
-		var job scheduler.Job = snapshots
-		if cfg.Reports != nil {
-			job = reporting.NewUsageJob(snapshots, cloud, cfg.Metrics.OutputDir, cfg.Reports.OutputDir, location)
-		}
-		jobs = append(jobs, scheduler.Registration{
-			Name:     "metrics",
-			Interval: cfg.Metrics.Schedule.Interval.Value(),
-			Timeout:  cfg.Metrics.Schedule.Timeout.Value(),
-			Job:      job,
-		})
-	}
-
 	if cfg.Billing.Enabled {
 		collector, err := newBillingCollector(cfg, cloud, location)
 		if err != nil {
@@ -110,6 +110,17 @@ func run(logger *slog.Logger) error {
 			Interval: cfg.Billing.Schedule.Interval.Value(),
 			Timeout:  cfg.Billing.Schedule.Timeout.Value(),
 			Job:      collector,
+		})
+	}
+
+	if cfg.Metrics.Enabled {
+		writer := reporting.NewArchiveWriter(reporting.RawDirectory(reportRoot(cfg)))
+		snapshots := monitoring.NewInventoryCollector(cloud, cloud, writer, cfg.Metrics.Queries, cfg.Metrics.Lookback.Value(), cfg.Metrics.Step.Value(), logger)
+		jobs = append(jobs, scheduler.Registration{
+			Name:     "metrics",
+			Interval: cfg.Metrics.Schedule.Interval.Value(),
+			Timeout:  cfg.Metrics.Schedule.Timeout.Value(),
+			Job:      newUsageJob(cfg, snapshots, cloud, location),
 		})
 	}
 

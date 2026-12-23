@@ -61,11 +61,11 @@ func TestWriteReplacesReportsAndKeepsOneCSVRowPerVM(t *testing.T) {
 	}
 	data = bytes.TrimPrefix(data, []byte("\uFEFF"))
 	rows, err := csv.NewReader(bytes.NewReader(data)).ReadAll()
-	if err != nil || len(rows) != 3 {
+	if err != nil || len(rows) != 7 {
 		t.Fatalf("expected two VM rows: %v, %v", rows, err)
 	}
-	if rows[1][5] != "первая, ВМ" || rows[1][9] != "3.0000000000001" || rows[1][15] != "partial" ||
-		rows[1][16] != "5" || rows[1][18] != "50" || rows[2][15] != "missing" {
+	if rows[1][1] != "первая, ВМ" || rows[1][5] != "3.00" || rows[2][1] != "вторая" ||
+		rows[4][1] != "Непривязанные расходы" || rows[4][5] != "2.00" {
 		t.Fatalf("unexpected monthly CSV: %v", rows)
 	}
 	if err := os.Remove(csvPath); err != nil {
@@ -76,25 +76,22 @@ func TestWriteReplacesReportsAndKeepsOneCSVRowPerVM(t *testing.T) {
 	}
 }
 
-func TestMonthlyWriterKeepsOneWorkbook(t *testing.T) {
-	details, output := t.TempDir(), t.TempDir()
-	writer := NewMonthlyWriter(details, output)
+func TestCalendarWriterPreservesPastPeriods(t *testing.T) {
+	output := t.TempDir()
+	writer := NewCalendarWriter(output, t.TempDir())
 	for _, date := range []string{"2026-12-01", "2027-01-01"} {
 		report := billing.Report{Monthly: true, Period: billing.Period{DateFrom: date}}
 		if err := writer.Write(context.Background(), report); err != nil {
 			t.Fatal(err)
 		}
 	}
-	for month, want := range map[string]bool{"2026-12": false, "2027-01": true} {
-		if found, err := writer.HasMonthly(month); err != nil || found != want {
-			t.Fatalf("got %t for %s, want %t: %v", found, month, want, err)
+	for _, month := range []string{"2026-12", "2027-01"} {
+		if found, err := writer.HasMonthly(month); err != nil || !found {
+			t.Fatalf("missing month %s: %v", month, err)
 		}
 	}
-	files, err := os.ReadDir(output)
-	if err != nil || len(files) != 1 || files[0].Name() != "billing-monthly.xlsm" {
+	files, err := os.ReadDir(filepath.Join(output, "billing", "monthly"))
+	if err != nil || len(files) != 6 {
 		t.Fatalf("unexpected report files: %v, %v", files, err)
-	}
-	if files, err := os.ReadDir(details); err != nil || len(files) != 4 {
-		t.Fatalf("expected JSON and CSV for both months: %v, %v", files, err)
 	}
 }

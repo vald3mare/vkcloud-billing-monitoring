@@ -14,10 +14,12 @@ import (
 
 type inventoryPage struct {
 	Servers []inventoryServer `json:"servers"`
-	Links   []struct {
-		Rel  string `json:"rel"`
-		Href string `json:"href"`
-	} `json:"servers_links"`
+	Links   []inventoryLink   `json:"servers_links"`
+}
+
+type inventoryLink struct {
+	Rel  string `json:"rel"`
+	Href string `json:"href"`
 }
 
 type inventoryServer struct {
@@ -26,15 +28,20 @@ type inventoryServer struct {
 	Status string `json:"status"`
 	Zone   string `json:"OS-EXT-AZ:availability_zone"`
 	Flavor struct {
-		ID   string `json:"id"`
-		Name string `json:"original_name"`
+		novaFlavor
+		OriginalName string `json:"original_name"`
 	} `json:"flavor"`
+	Metadata  map[string]string `json:"metadata"`
 	Addresses map[string][]struct {
 		Address string `json:"addr"`
 	} `json:"addresses"`
 }
 
 func (c *Client) ListVMs(ctx context.Context) ([]instance.InventoryVM, error) {
+	return c.listVMs(ctx, "")
+}
+
+func (c *Client) listVMs(ctx context.Context, version string) ([]instance.InventoryVM, error) {
 	s, err := c.authenticated(ctx)
 	if err != nil {
 		return nil, err
@@ -50,7 +57,7 @@ func (c *Client) ListVMs(ctx context.Context) ([]instance.InventoryVM, error) {
 	path := address.EscapedPath()
 	visited := make(map[string]bool)
 	seen := make(map[string]bool)
-	var vms []instance.InventoryVM
+	vms := make([]instance.InventoryVM, 0)
 	for address != nil {
 		pageURL := address.String()
 		if visited[pageURL] {
@@ -58,7 +65,7 @@ func (c *Client) ListVMs(ctx context.Context) ([]instance.InventoryVM, error) {
 		}
 		visited[pageURL] = true
 		var page inventoryPage
-		if _, err := c.readInventory(ctx, s.token, pageURL, &page, false); err != nil {
+		if err := c.readCompute(ctx, s.token, pageURL, version, &page); err != nil {
 			return nil, err
 		}
 		if page.Servers == nil {
@@ -73,19 +80,10 @@ func (c *Client) ListVMs(ctx context.Context) ([]instance.InventoryVM, error) {
 				seen[server.ID] = true
 			}
 		}
-		var next *url.URL
-		for _, link := range page.Links {
-			if link.Rel != "next" {
-				continue
-			}
-			href, err := address.Parse(link.Href)
-			if err != nil || href.Scheme != base.Scheme || href.Host != base.Host || href.User != nil ||
-				href.Fragment != "" || href.EscapedPath() != path || next != nil {
-				return nil, fmt.Errorf("invalid Nova inventory pagination link")
-			}
-			next = href
+		address, err = nextInventoryPage(address, base, path, page.Links)
+		if err != nil {
+			return nil, err
 		}
-		address = next
 	}
 	return vms, nil
 }
@@ -100,10 +98,31 @@ func (s inventoryServer) vm() instance.InventoryVM {
 		}
 	}
 	slices.Sort(addresses)
+	shape := s.Flavor.novaFlavor.model()
+	shape.Name = cmp.Or(s.Flavor.OriginalName, shape.Name)
+	protected := strings.EqualFold(s.Metadata["critical"], "true") ||
+		strings.EqualFold(s.Metadata["rightsizing"], "protected") ||
+		strings.EqualFold(s.Metadata["role"], "management")
 	return instance.InventoryVM{
 		ID: s.ID, Name: s.Name, Status: s.Status, Zone: s.Zone,
-		Flavor: cmp.Or(s.Flavor.Name, s.Flavor.ID), Addresses: slices.Compact(addresses),
+		Flavor: cmp.Or(shape.Name, shape.ID), Addresses: slices.Compact(addresses), Shape: shape, Protected: protected,
 	}
+}
+
+func nextInventoryPage(address, base *url.URL, path string, links []inventoryLink) (*url.URL, error) {
+	var next *url.URL
+	for _, link := range links {
+		if link.Rel != "next" {
+			continue
+		}
+		href, err := address.Parse(link.Href)
+		if err != nil || href.Scheme != base.Scheme || href.Host != base.Host || href.User != nil ||
+			href.Fragment != "" || href.EscapedPath() != path || next != nil {
+			return nil, fmt.Errorf("invalid Nova inventory pagination link")
+		}
+		next = href
+	}
+	return next, nil
 }
 
 func (c *Client) readInventory(ctx context.Context, token, address string, result any, optional bool) (bool, error) {

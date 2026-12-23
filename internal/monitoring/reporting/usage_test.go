@@ -1,28 +1,37 @@
 package reporting
 
 import (
+	"bytes"
 	"context"
+	"encoding/csv"
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/xuri/excelize/v2"
 
+	"cloud-manager/internal/billing"
+	billingreports "cloud-manager/internal/billing/reporting"
 	"cloud-manager/internal/instance"
 	"cloud-manager/internal/monitoring"
+	"cloud-manager/internal/rightsizing"
 )
 
 type usageInventory struct {
 	calls int
 }
 
-func (i *usageInventory) ListVMs(context.Context) ([]instance.InventoryVM, error) {
+func (i *usageInventory) ComputeInventory(context.Context) ([]instance.InventoryVM, []instance.Flavor, error) {
 	i.calls++
-	return []instance.InventoryVM{{
-		ID: "vm01", Name: "worker", Status: "ACTIVE", Zone: "zone-a", Flavor: "small",
-		Addresses: []string{"192.0.2.1"},
-	}}, nil
+	return []instance.InventoryVM{
+		{ID: "vm01", Name: "worker", Status: "ACTIVE", Zone: "zone-a", Flavor: "small",
+			Shape: instance.Flavor{ID: "small", Name: "small", VCPUs: 4, RAMMiB: 8192, SpecsKnown: true}},
+		{ID: "vm02", Name: "idle-without-metrics", Status: "SHUTOFF"},
+	}, nil, nil
 }
 
 func TestClosedUsagePeriodsAtCalendarBoundary(t *testing.T) {
@@ -41,84 +50,134 @@ func TestClosedUsagePeriodsAtCalendarBoundary(t *testing.T) {
 	} {
 		periods := closedUsagePeriods(tc.now.In(loc))
 		week, month := periods[0], periods[1]
-		if week.key() != tc.weekStart || week.end.Format("2006-01-02") != tc.weekEnd ||
-			month.key() != tc.monthStart || month.end.Format("2006-01-02") != tc.monthEnd {
+		if week.start.Format(time.DateOnly) != tc.weekStart || week.end.Format("2006-01-02") != tc.weekEnd ||
+			month.start.Format(time.DateOnly) != tc.monthStart || month.end.Format("2006-01-02") != tc.monthEnd {
 			t.Fatalf("wrong periods at %s: %+v", tc.now, periods)
 		}
 	}
 }
 
-func TestUsageJobPublishesTwoFixedWorkbooks(t *testing.T) {
+func TestUsageArchivesDedupeAndReconcileCosts(t *testing.T) {
 	ctx := context.Background()
-	archive, output := t.TempDir(), t.TempDir()
+	legacy, root := t.TempDir(), t.TempDir()
 	now := time.Date(2027, 2, 1, 1, 0, 0, 0, time.UTC)
 	start := time.Date(2027, 1, 25, 0, 0, 0, 0, time.UTC)
 	end := start.AddDate(0, 0, 7)
-	writer := NewArchiveWriter(archive)
 	labels := map[string]string{"vm_uuid": "vm01", "hostname": "worker-host"}
-	first := float64(start.Unix())
-	second := float64(start.AddDate(0, 0, 1).Unix())
-	for i, snapshot := range []struct {
-		end        time.Time
-		expression string
-		points     []monitoring.Sample
+	first, second, third := float64(start.Unix()), float64(start.AddDate(0, 0, 1).Unix()), float64(start.AddDate(0, 0, 2).Unix())
+	for _, snapshot := range []struct {
+		end           time.Time
+		dir, selector string
+		points        []monitoring.Sample
 	}{
-		{end.Add(-time.Hour), "cpu for one VM", []monitoring.Sample{{Timestamp: first, Value: "20"}, {Timestamp: second, Value: "40"}}},
-		{end, "cpu for two VMs", []monitoring.Sample{{Timestamp: second, Value: "60"}, {Timestamp: float64(end.Unix()), Value: "99"}}},
+		{end.Add(-time.Hour), legacy, `vm_uuid="vm01"`, []monitoring.Sample{{Timestamp: first, Value: "5"}, {Timestamp: second, Value: "80"}}},
+		{end, RawDirectory(root), `vm_uuid=~"vm01|vm02"`, []monitoring.Sample{{Timestamp: second, Value: "80"}, {Timestamp: third, Value: "NaN"}, {Timestamp: float64(end.Unix()), Value: "99"}}},
 	} {
-		report := monitoring.Report{Start: start, End: snapshot.end, Step: "24h", Results: []monitoring.Result{{
-			Query:  monitoring.Query{Name: monitoring.CPUUsagePercent, Namespace: "mcs/vm", Expression: snapshot.expression},
-			Series: []monitoring.Series{{Labels: labels, Values: snapshot.points}},
-		}}}
-		if _, err := writer.Write(ctx, report); err != nil {
-			t.Fatalf("write archive snapshot %d: %v", i, err)
+		report := monitoring.Report{Start: start, End: snapshot.end, Step: "24h", Results: []monitoring.Result{
+			{Query: monitoring.Query{Name: monitoring.CPUUsagePercent, Namespace: "mcs/vm", Expression: "100 - cpu_usage_idle{" + snapshot.selector + "}"},
+				Series: []monitoring.Series{{Labels: labels, Values: snapshot.points}}},
+			{Query: monitoring.Query{Name: monitoring.RAMUsagePercent, Namespace: "mcs/vm", Expression: "mem_used_percent{" + snapshot.selector + "}"},
+				Series: []monitoring.Series{{Labels: labels, Values: []monitoring.Sample{{Timestamp: first, Value: "55"}}}}},
+			{Query: monitoring.Query{Name: monitoring.CPUUsagePercent, Namespace: "mcs/vm", Expression: "cpu_usage_user"},
+				Series: []monitoring.Series{{Labels: labels, Values: []monitoring.Sample{{Timestamp: third, Value: "95"}}}}},
+		}}
+		if _, err := NewArchiveWriter(snapshot.dir).Write(ctx, report); err != nil {
+			t.Fatal(err)
 		}
 	}
-	if files, err := filepath.Glob(filepath.Join(archive, "*.xls*")); err != nil || len(files) != 0 {
-		t.Fatalf("unexpected archive workbooks: %v, %v", files, err)
+	rawFiles, err := os.ReadDir(RawDirectory(root))
+	if err != nil || len(rawFiles) != 1 || filepath.Ext(rawFiles[0].Name()) != ".json" {
+		t.Fatalf("unexpected raw archive files: %v, %v", rawFiles, err)
 	}
-
 	inventory := &usageInventory{}
-	job := NewUsageJob(nil, inventory, archive, output, time.UTC)
-	if err := job.runAt(ctx, now); err != nil {
-		t.Fatal(err)
-	}
-	if err := job.runAt(ctx, now.Add(time.Hour)); err != nil {
-		t.Fatal(err)
+	job := NewUsageJob(nil, inventory, root, legacy, time.UTC, billing.NewArchive(root, "mcs123"), "")
+	for _, run := range []time.Time{now, now.Add(time.Hour)} {
+		if err := job.runAt(ctx, run); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if inventory.calls != 1 {
 		t.Fatalf("got %d inventory calls, want 1", inventory.calls)
 	}
-	files, err := os.ReadDir(output)
-	if err != nil || len(files) != 2 {
-		t.Fatalf("unexpected office files: %v, %v", files, err)
+	weekly := filepath.Join(root, "compute", "weekly", "vm-load-weekly-2027-01-25")
+	monthly := filepath.Join(root, "compute", "monthly", "vm-load-monthly-2027-01")
+	weekBefore := readUsage(t, weekly)
+	monthBefore := readUsage(t, monthly)
+	firstVM := weekBefore.VMs[0]
+	if len(weekBefore.VMs) != 2 || firstVM.VM.Name != "worker" || firstVM.Advice.Status != rightsizing.InsufficientData ||
+		firstVM.Workload.CPU.Samples != 2 || firstVM.Workload.CPU.Avg == nil || *firstVM.Workload.CPU.Avg != 42.5 ||
+		firstVM.Workload.RAM.Samples != 1 || firstVM.Workload.CPU.CoveragePercent >= 30 ||
+		*firstVM.Utilization.CPUIdle != 50 || *firstVM.Utilization.CPUHigh != 50 || len(firstVM.Workload.Raw) != 3 ||
+		weekBefore.VMs[1].Workload.CPU.Avg != nil || monthBefore.VMs[0].Workload.CPU.CoveragePercent >= 7 {
+		t.Fatalf("unexpected report: %+v", weekBefore.VMs)
 	}
-	for name, coverage := range map[string]string{"vm-load-weekly.xlsm": "28.57", "vm-load-monthly.xlsm": "6.45"} {
-		book, err := excelize.OpenFile(filepath.Join(output, name))
-		if err != nil {
-			t.Fatal(err)
-		}
-		for cell, want := range map[string]string{
-			"A2": "worker", "B2": "vm01", "C2": "worker-host", "D2": "40.00", "E2": "60.00",
-			"F2": "", "H2": coverage, "I2": "0.00", "J2": "ACTIVE", "K2": "zone-a", "L2": "small", "M2": "192.0.2.1",
-		} {
-			value, err := book.GetCellValue("Нагрузка ВМ", cell)
-			if err != nil || value != want {
-				t.Errorf("%s %s = %q, want %q: %v", name, cell, value, want, err)
-			}
-		}
-		if err := book.Close(); err != nil {
-			t.Fatal(err)
-		}
+	amounts := billing.Report{ProjectPID: "mcs123", Weekly: true, Period: billing.ClosedPeriod(start, end),
+		VMs: []billing.VMReport{{ID: "vm01", Spending: billing.Spending{Cost: billing.Cost{Total: "0.12500000000001"}}}}}
+	if err := billingreports.NewCalendarWriter(root, root).Write(ctx, amounts); err != nil {
+		t.Fatal(err)
 	}
-
+	if err := job.runAt(ctx, now.Add(2*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	enriched := readUsage(t, weekly)
+	if enriched.VMs[0].Cost == nil || enriched.VMs[0].Cost.Total != "0.12500000000001" || inventory.calls != 2 {
+		t.Fatalf("weekly cost was not reconciled: %+v, calls %d", enriched.VMs[0], inventory.calls)
+	}
+	assertUsageTables(t, weekly)
 	if err := job.runAt(ctx, now.AddDate(0, 0, 7)); err != nil {
 		t.Fatal(err)
 	}
-	if ok, err := job.workbooks.HasXLSM("vm-load-weekly.xlsm", "2027-02-01"); err != nil || !ok {
-		t.Fatalf("weekly workbook was not replaced: %t, %v", ok, err)
+	if !reflect.DeepEqual(readUsage(t, weekly), enriched) || !reflect.DeepEqual(readUsage(t, monthly), monthBefore) {
+		t.Fatal("report for a previous period was overwritten")
 	}
-	if ok, err := job.workbooks.HasXLSM("vm-load-monthly.xlsm", "2027-01-01"); err != nil || !ok {
-		t.Fatalf("monthly workbook changed within the month: %t, %v", ok, err)
+}
+
+func readUsage(t *testing.T, stem string) UsageReport {
+	t.Helper()
+	data, err := os.ReadFile(stem + ".json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var report UsageReport
+	if err := json.Unmarshal(data, &report); err != nil {
+		t.Fatal(err)
+	}
+	return report
+}
+
+func assertUsageTables(t *testing.T, stem string) {
+	t.Helper()
+	data, err := os.ReadFile(stem + ".csv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	csvRows, err := csv.NewReader(bytes.NewReader(bytes.TrimPrefix(data, []byte("\uFEFF")))).ReadAll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	book, err := excelize.OpenFile(stem + ".xlsx")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer book.Close()
+	bookRows, err := book.GetRows("Нагрузка ВМ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(csvRows) != len(bookRows) {
+		t.Fatalf("different row counts: %d != %d", len(csvRows), len(bookRows))
+	}
+	for i, row := range bookRows {
+		padded := make([]string, len(csvRows[0]))
+		copy(padded, row)
+		if !slices.Equal(padded, csvRows[i]) {
+			t.Fatalf("different row %d: %v != %v", i, padded, csvRows[i])
+		}
+	}
+	for column, want := range map[string]string{"cpu_avg": "42.50", "cpu_p95": "76.25", "ram_avg": "55.00", "cost_total": "0.13", "recommendation": "INSUFFICIENT_DATA"} {
+		i := slices.Index(csvRows[0], column)
+		if i < 0 || csvRows[1][i] != want {
+			t.Errorf("%s: expected %q in %v", column, want, csvRows[1])
+		}
 	}
 }

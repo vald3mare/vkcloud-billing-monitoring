@@ -24,7 +24,7 @@ func (c *Client) request(ctx context.Context, token, method, address string, bod
 	return c.requestWithHeader(ctx, "X-Auth-Token", token, method, address, body)
 }
 
-func (c *Client) requestWithHeader(ctx context.Context, header, token, method, address string, body any) (*http.Response, error) {
+func (c *Client) requestWithHeader(ctx context.Context, header, token, method, address string, body any, extra ...[2]string) (*http.Response, error) {
 	var input io.Reader
 	if body != nil {
 		data, err := json.Marshal(body)
@@ -43,6 +43,9 @@ func (c *Client) requestWithHeader(ctx context.Context, header, token, method, a
 	}
 	if token != "" {
 		req.Header.Set(header, token)
+	}
+	for _, field := range extra {
+		req.Header.Set(field[0], field[1])
 	}
 	return c.http.Do(req)
 }

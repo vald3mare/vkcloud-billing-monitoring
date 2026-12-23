@@ -116,7 +116,16 @@ func (w *fakeWriter) HasMonthly(month string) (bool, error) {
 	return exists, nil
 }
 
+func (w *fakeWriter) HasWeekly(start string) (bool, error) {
+	_, exists := w.reports["weekly/"+start]
+	return exists, nil
+}
+
 func (w *fakeWriter) Write(_ context.Context, report Report) error {
+	if report.Weekly {
+		w.reports["weekly/"+report.Period.DateFrom] = report
+		return nil
+	}
 	prefix := "current/"
 	if report.Monthly {
 		prefix = "monthly/"
@@ -184,20 +193,27 @@ func TestMonthBounds(t *testing.T) {
 	}
 }
 
-func TestMonthlyCollectorOnlyFetchesClosedMonth(t *testing.T) {
+func TestCalendarCollectorFetchesEachClosedPeriodOnce(t *testing.T) {
 	now := time.Date(2027, 1, 1, 1, 0, 0, 0, time.UTC)
 	source := &fakeCloud{money: "12.03"}
 	writer := &fakeWriter{reports: make(map[string]Report)}
-	c := NewMonthlyCollector(source, source, writer, t.TempDir(), "mcs123", time.UTC).(*collector)
+	c := NewCalendarCollector(source, source, writer, t.TempDir(), "", "mcs123", time.UTC).(*collector)
 	for i := 0; i < 2; i++ {
 		if err := c.runAt(context.Background(), now); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if len(source.periods) != 1 || source.periods[0].DateFrom != "2026-12-01" || source.periods[0].DateTo != "2026-12-31" {
+	want := []Period{
+		{DateFrom: "2026-12-01", DateTo: "2026-12-31", Timezone: "UTC"},
+		{DateFrom: "2026-12-21", DateTo: "2026-12-27", Timezone: "UTC"},
+	}
+	if !reflect.DeepEqual(source.periods, want) {
 		t.Fatalf("unexpected billing periods: %+v", source.periods)
 	}
-	if err := c.runMonthAt(context.Background(), "2027-01", now); err == nil || len(source.periods) != 1 {
-		t.Fatalf("open month requested: %v, %+v", err, source.periods)
+	if err := c.runMonthAt(context.Background(), "2027-01", now); err != nil {
+		t.Fatal(err)
+	}
+	if got := writer.reports["current/2027-01"]; got.Monthly || got.Period.DateTo != "2027-01-01" {
+		t.Fatalf("unexpected month to date: %+v", got)
 	}
 }

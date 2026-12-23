@@ -27,6 +27,15 @@ type InventoryVM struct {
 	Zone      string
 	Flavor    string
 	Addresses []string
+	Shape     Flavor
+	Protected bool
+}
+
+type Flavor struct {
+	ID, Name                       string
+	VCPUs, RAMMiB                  int
+	DiskGiB, EphemeralGiB, SwapMiB int
+	SpecsKnown, Specialized        bool
 }
 
 type Controller interface {

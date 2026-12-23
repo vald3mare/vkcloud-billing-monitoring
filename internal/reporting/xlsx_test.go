@@ -46,7 +46,7 @@ func TestWorkbookFormatting(t *testing.T) {
 	if err != nil || display != "1.23" {
 		t.Fatalf("numeric cell display = %q, %v", display, err)
 	}
-	footer, err := book.GetCellValue("Summary", "B4")
+	footer, err := book.GetCellValue("Summary", "B3")
 	if err != nil || footer != "3.50" {
 		t.Fatalf("numeric footer display = %q, %v", footer, err)
 	}

@@ -3,13 +3,10 @@ package reporting
 import (
 	"bytes"
 	"context"
-	"encoding/csv"
 	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
-	"strings"
 	"testing"
 	"time"
 
@@ -18,7 +15,7 @@ import (
 
 func TestWriter(t *testing.T) {
 	dir := t.TempDir()
-	w := NewWriter(dir)
+	w := NewArchiveWriter(dir)
 	end := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
 	minimum, maximum, average, median, p95 := 2.0, 4.0, 3.0, 3.0, 3.9
 	report := monitoring.Report{
@@ -61,95 +58,11 @@ func TestWriter(t *testing.T) {
 		t.Fatalf("unexpected JSON report: %s", data)
 	}
 
-	data, err = os.ReadFile(filepath.Join(dir, "summary-20261222T120000Z.csv"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	content, hasBOM := bytes.CutPrefix(data, []byte("\uFEFF"))
-	if !hasBOM || !bytes.HasSuffix(content, []byte("\r\n")) {
-		t.Fatal("expected UTF-8 BOM and CRLF in CSV")
-	}
-	rows, err := csv.NewReader(bytes.NewReader(content)).ReadAll()
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := [][]string{
-		{"start", "end", "hostname", "vm_uuid", "query_name", "metric", "labels", "min", "max", "avg", "median", "p95", "samples", "coverage_percent"},
-		{"2026-12-22T11:57:00Z", "2026-12-22T12:00:00Z", "узел, «один»", "vm", "cpu,user", "cpu_usage_user",
-			`{"__name__":"cpu_usage_user","cpu":"0","hostname":"узел, «один»","vm_uuid":"vm"}`, "2", "4", "3", "3", "3.9", "2", "50"},
-		{"2026-12-22T11:57:00Z", "2026-12-22T12:00:00Z", "", "vm", "cpu,user", "cpu_usage_user",
-			`{"cpu":"1","vm_uuid":"vm"}`, "", "", "", "", "", "0", "0"},
-	}
-	if !reflect.DeepEqual(rows, want) {
-		t.Fatalf("unexpected CSV rows: %q", rows)
-	}
-
 	if _, err := w.Write(context.Background(), report); err != nil {
 		t.Fatal(err)
 	}
 	files, err := os.ReadDir(dir)
-	if err != nil || len(files) != 3 {
-		t.Fatalf("expected exactly three report files, got %v: %v", files, err)
-	}
-}
-
-func TestWriterRollsBackSidecarsOnJSONPublishFailure(t *testing.T) {
-	for _, tc := range []struct {
-		name        string
-		hadPrevious bool
-	}{
-		{"first export", false},
-		{"repeat export", true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			dir := t.TempDir()
-			end := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
-			jsonPath := filepath.Join(dir, "metrics-20261222T120000Z.json")
-			names := []string{"summary-20261222T120000Z.csv", "summary-20261222T120000Z.xlsx"}
-			if err := os.Mkdir(jsonPath, 0700); err != nil {
-				t.Fatal(err)
-			}
-			if tc.hadPrevious {
-				for _, name := range names {
-					if err := os.WriteFile(filepath.Join(dir, name), []byte(name), 0600); err != nil {
-						t.Fatal(err)
-					}
-				}
-			}
-
-			_, err := NewWriter(dir).Write(context.Background(), monitoring.Report{End: end})
-			if err == nil || !strings.Contains(err.Error(), "publish JSON") {
-				t.Fatalf("expected a JSON publish failure, got %v", err)
-			}
-			for _, name := range names {
-				actual, err := os.ReadFile(filepath.Join(dir, name))
-				if tc.hadPrevious {
-					if err != nil || string(actual) != name {
-						t.Fatalf("previous %s was lost: %q, %v", name, actual, err)
-					}
-				} else if !errors.Is(err, os.ErrNotExist) {
-					t.Fatalf("%s was published without JSON: %v", name, err)
-				}
-			}
-			staged, err := filepath.Glob(filepath.Join(dir, ".reports-*"))
-			if err != nil || len(staged) != 0 {
-				t.Fatalf("unexpected staging files: %v, %v", staged, err)
-			}
-		})
-	}
-}
-
-func TestCSVFormulaLikeText(t *testing.T) {
-	for value, want := range map[string]string{
-		"node-01": "node-01",
-		"+ node":  "'+ node",
-		"  =1+1":  "'  =1+1",
-		"@node":   "'@node",
-		"- node":  "'- node",
-		"":        "",
-	} {
-		if got := csvText(value); got != want {
-			t.Errorf("csvText(%q) = %q, want %q", value, got, want)
-		}
+	if err != nil || len(files) != 1 {
+		t.Fatalf("expected exactly one archive file, got %v: %v", files, err)
 	}
 }

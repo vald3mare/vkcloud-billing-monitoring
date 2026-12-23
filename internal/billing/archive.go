@@ -24,6 +24,25 @@ func (r Report) ArchiveStem() (string, error) {
 	}
 }
 
+func (r Report) CalendarStem() (string, error) {
+	stem, err := r.ArchiveStem()
+	if err != nil {
+		return "", err
+	}
+	if r.Monthly {
+		return "billing-" + stem, nil
+	}
+	return stem, nil
+}
+
+func CalendarDirectory(root string, weekly bool) string {
+	frequency := "monthly"
+	if weekly {
+		frequency = "weekly"
+	}
+	return filepath.Join(root, "billing", frequency)
+}
+
 func (a *Archive) Revision(period Period, weekly bool) (string, error) {
 	path, err := a.path(period, weekly)
 	if err != nil {
@@ -61,9 +80,9 @@ func (a *Archive) Read(period Period, weekly bool) (Report, error) {
 }
 
 func (a *Archive) path(period Period, weekly bool) (string, error) {
-	stem, err := (Report{Period: period, Monthly: !weekly, Weekly: weekly}).ArchiveStem()
+	stem, err := (Report{Period: period, Monthly: !weekly, Weekly: weekly}).CalendarStem()
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(a.directory, stem+".json"), nil
+	return filepath.Join(CalendarDirectory(a.directory, weekly), stem+".json"), nil
 }

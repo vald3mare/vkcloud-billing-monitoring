@@ -4,11 +4,15 @@ import (
 	"context"
 	"log/slog"
 	"time"
+
+	"cloud-manager/internal/instance"
 )
 
 const (
-	CPUUsagePercent = "cpu-usage-percent"
-	RAMUsagePercent = "ram-usage-percent"
+	CPUUsagePercent     = "cpu-usage-percent"
+	RAMUsagePercent     = "ram-usage-percent"
+	RAMAvailablePercent = "ram-available-percent"
+	SwapUsagePercent    = "swap-usage-percent"
 )
 
 type Collector interface {
@@ -55,10 +59,12 @@ type Result struct {
 }
 
 type Report struct {
-	Start   time.Time `json:"start"`
-	End     time.Time `json:"end"`
-	Step    string    `json:"step"`
-	Results []Result  `json:"results"`
+	Start       time.Time              `json:"start"`
+	End         time.Time              `json:"end"`
+	Step        string                 `json:"step"`
+	Results     []Result               `json:"results"`
+	Inventory   []instance.InventoryVM `json:"inventory,omitempty"`
+	InventoryAt *time.Time             `json:"inventory_at,omitempty"`
 }
 
 type metricSource interface {
@@ -69,22 +75,36 @@ type reportWriter interface {
 	Write(ctx context.Context, report Report) (string, error)
 }
 
+type computeInventory interface {
+	ComputeInventory(ctx context.Context) ([]instance.InventoryVM, []instance.Flavor, error)
+}
+
 type collector struct {
-	source   metricSource
-	writer   reportWriter
-	queries  []Query
-	lookback time.Duration
-	step     time.Duration
-	logger   *slog.Logger
+	source    metricSource
+	writer    reportWriter
+	queries   []Query
+	lookback  time.Duration
+	step      time.Duration
+	logger    *slog.Logger
+	inventory computeInventory
 }
 
 func NewCollector(source metricSource, writer reportWriter, queries []Query, lookback, step time.Duration, logger *slog.Logger) Collector {
+	return newCollector(source, nil, writer, queries, lookback, step, logger)
+}
+
+func NewInventoryCollector(source metricSource, inventory computeInventory, writer reportWriter, queries []Query, lookback, step time.Duration, logger *slog.Logger) Collector {
+	return newCollector(source, inventory, writer, queries, lookback, step, logger)
+}
+
+func newCollector(source metricSource, inventory computeInventory, writer reportWriter, queries []Query, lookback, step time.Duration, logger *slog.Logger) Collector {
 	return &collector{
-		source:   source,
-		writer:   writer,
-		queries:  append([]Query(nil), queries...),
-		lookback: lookback,
-		step:     step,
-		logger:   logger,
+		source:    source,
+		writer:    writer,
+		queries:   append([]Query(nil), queries...),
+		lookback:  lookback,
+		step:      step,
+		logger:    logger,
+		inventory: inventory,
 	}
 }

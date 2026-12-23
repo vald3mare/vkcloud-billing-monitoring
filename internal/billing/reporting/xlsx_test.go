@@ -53,13 +53,13 @@ func TestBillingWorkbookHasOneSheetWithAmounts(t *testing.T) {
 	}
 	rows, err := book.GetRows("Биллинг")
 	wantHeader := []string{"vm_uuid", "name", "absent_from_nova", "money", "bonus", "total", "compute_total", "volume_total", "ip_total", "other_total"}
-	if err != nil || len(rows) != 7 || !reflect.DeepEqual(rows[0], wantHeader) {
+	if err != nil || len(rows) != 6 || !reflect.DeepEqual(rows[0], wantHeader) {
 		t.Fatalf("unexpected billing table: %v, %v", rows, err)
 	}
 	for cell, want := range map[string]string{
 		"A2": "vm01", "D2": "1.01", "F2": "3.51", "H2": "2.01",
-		"B4": "Итого по проекту", "F4": "5.51", "B5": "Непривязанные расходы", "F5": "9007199254740993.13",
-		"B6": "mcs123", "B7": "2026-12-01 — 2026-12-31", "C7": "Europe/Moscow",
+		"B3": "Итого по проекту", "F3": "5.51", "B4": "Непривязанные расходы", "F4": "9007199254740993.13",
+		"B5": "mcs123", "B6": "2026-12-01 — 2026-12-31", "C6": "Europe/Moscow",
 	} {
 		got, err := book.GetCellValue("Биллинг", cell)
 		if err != nil || got != want {

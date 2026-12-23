@@ -13,8 +13,16 @@ var vmUUID = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[
 func (c *collector) collectHostUsage(ctx context.Context, report *Report, expectedSamples int64) error {
 	ids := make(map[string]bool)
 	configured := make(map[string]bool)
+	for _, vm := range report.Inventory {
+		if vmUUID.MatchString(vm.ID) {
+			ids[vm.ID] = true
+		}
+	}
 	for _, result := range report.Results {
 		configured[result.Query.Name] = true
+		if c.inventory != nil {
+			continue
+		}
 		for _, series := range result.Series {
 			if id := series.Labels["vm_uuid"]; vmUUID.MatchString(id) {
 				ids[id] = true
@@ -31,7 +39,14 @@ func (c *collector) collectHostUsage(ctx context.Context, report *Report, expect
 	}
 	slices.Sort(uuids)
 	matcher := fmt.Sprintf("vm_uuid=~%q", strings.Join(uuids, "|"))
-	for _, query := range hostUsageQueries(matcher) {
+	queries := hostUsageQueries(matcher)
+	if c.inventory != nil {
+		queries = append(queries,
+			Query{Name: RAMAvailablePercent, Namespace: "mcs/vm", Expression: fmt.Sprintf("avg by (vm_uuid) (mem_available_percent{%s})", matcher)},
+			Query{Name: SwapUsagePercent, Namespace: "mcs/vm", Expression: fmt.Sprintf("avg by (vm_uuid) (swap_used_percent{%s})", matcher)},
+		)
+	}
+	for _, query := range queries {
 		if configured[query.Name] {
 			continue
 		}
@@ -63,12 +78,21 @@ func hostUsageQueries(matcher string) []Query {
 		{
 			Name: CPUUsagePercent, Namespace: "mcs/vm",
 			Expression: fmt.Sprintf(
-				`(100 - avg by (vm_uuid) (cpu_usage_idle{%[1]s,cpu="cpu-total"})) or avg by (vm_uuid) (cpu_usage_user{%[1]s} + cpu_usage_system{%[1]s})`, matcher,
+				`(100 - avg by (vm_uuid) (cpu_usage_idle{%[1]s,cpu="cpu-total"})) or (100 - avg by (vm_uuid) (cpu_usage_idle{%[1]s,cpu!="cpu-total",cpu!=""}))`, matcher,
 			),
 		},
 		{
 			Name: RAMUsagePercent, Namespace: "mcs/vm",
 			Expression: fmt.Sprintf("avg by (vm_uuid) (mem_used_percent{%s})", matcher),
 		},
+	}
+}
+
+func isStandardHostQuery(name string) bool {
+	switch name {
+	case CPUUsagePercent, RAMUsagePercent, RAMAvailablePercent, SwapUsagePercent:
+		return true
+	default:
+		return false
 	}
 }

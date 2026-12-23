@@ -30,13 +30,12 @@ func writeWorkbook(ctx context.Context, output io.Writer, sheet Sheet, filename,
 		return err
 	}
 	headerStyle, err := book.NewStyle(&excelize.Style{
-		Font: &excelize.Font{Family: "Arial", Bold: true, Color: "FFFFFF"},
-		Fill: excelize.Fill{Type: "pattern", Pattern: 1, Color: []string{"243B53"}},
+		Font: &excelize.Font{Family: "Arial", Bold: true},
 	})
 	if err != nil {
 		return err
 	}
-	decimalStyle, err := book.NewStyle(&excelize.Style{NumFmt: 4, Font: &excelize.Font{Family: "Arial"}})
+	decimalStyle, err := book.NewStyle(&excelize.Style{NumFmt: 2, Font: &excelize.Font{Family: "Arial"}})
 	if err != nil {
 		return err
 	}
@@ -83,7 +82,7 @@ func writeSheet(ctx context.Context, book *excelize.File, sheet Sheet, headerSty
 	if err := writeSheetRows(ctx, book, sheet.Name, 2, sheet.Rows); err != nil {
 		return err
 	}
-	if err := writeSheetRows(ctx, book, sheet.Name, len(sheet.Rows)+3, sheet.Footer); err != nil {
+	if err := writeSheetRows(ctx, book, sheet.Name, len(sheet.Rows)+2, sheet.Footer); err != nil {
 		return err
 	}
 	lastCell, err := excelize.CoordinatesToCellName(len(header), len(sheet.Rows)+1)

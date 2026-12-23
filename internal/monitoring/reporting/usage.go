@@ -7,13 +7,24 @@ import (
 	"strings"
 	"time"
 
+	"cloud-manager/internal/billing"
+	"cloud-manager/internal/calendar"
 	"cloud-manager/internal/instance"
 	"cloud-manager/internal/monitoring/history"
+	"cloud-manager/internal/reporting"
 )
 
 type usagePeriod struct {
-	file       string
+	stem       string
 	start, end time.Time
+	weekly     bool
+}
+
+type usageOutput struct {
+	usagePeriod
+	writer   *reporting.Writer
+	revision string
+	hasCosts bool
 }
 
 func (j *UsageJob) Run(ctx context.Context) error {
@@ -21,60 +32,107 @@ func (j *UsageJob) Run(ctx context.Context) error {
 	return errors.Join(archiveErr, j.runAt(ctx, time.Now()))
 }
 
+func (j *UsageJob) Generate(ctx context.Context, start, end time.Time, weekly bool) error {
+	return j.render(ctx, []usagePeriod{newUsagePeriod(start, end, weekly)}, true)
+}
+
 func (j *UsageJob) runAt(ctx context.Context, now time.Time) error {
+	return j.render(ctx, closedUsagePeriods(now.In(j.location)), false)
+}
+
+func (j *UsageJob) render(ctx context.Context, periods []usagePeriod, force bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	var due []usagePeriod
+	var due []usageOutput
 	var failures []error
-	for _, period := range closedUsagePeriods(now.In(j.location)) {
-		exists, err := j.workbooks.HasXLSM(period.file, period.key())
+	for _, period := range periods {
+		output, err := j.outputFor(period)
+		if err != nil {
+			failures = append(failures, fmt.Errorf("check %s: %w", period.stem, err))
+			continue
+		}
+		if force {
+			due = append(due, output)
+			continue
+		}
+		exists, err := output.writer.HasTable(period.stem, output.revision)
 		if err != nil {
 			failures = append(failures, err)
 		} else if !exists {
-			due = append(due, period)
+			due = append(due, output)
 		}
 	}
 	if len(due) == 0 {
 		return errors.Join(failures...)
 	}
 
-	vms, err := j.inventory.ListVMs(ctx)
-	if err != nil {
-		failures = append(failures, fmt.Errorf("list VMs for usage reports: %w", err))
-		return errors.Join(failures...)
+	vms, flavors, inventoryErr := j.inventory.ComputeInventory(ctx)
+	if inventoryErr != nil && vms == nil {
+		return errors.Join(append(failures, fmt.Errorf("list VMs for usage reports: %w", inventoryErr))...)
 	}
 	inventory := make(map[string]instance.InventoryVM, len(vms))
 	for _, vm := range vms {
 		inventory[strings.ToLower(vm.ID)] = vm
 	}
-	for _, period := range due {
-		if err := j.writePeriod(ctx, period, inventory); err != nil {
-			failures = append(failures, fmt.Errorf("write %s: %w", period.file, err))
+	for _, output := range due {
+		if err := j.writePeriod(ctx, output, inventory, flavors, inventoryErr); err != nil {
+			failures = append(failures, fmt.Errorf("write %s: %w", output.stem, err))
 		}
 	}
 	return errors.Join(failures...)
 }
 
-func (j *UsageJob) writePeriod(ctx context.Context, period usagePeriod, inventory map[string]instance.InventoryVM) error {
-	summaries, issues, err := history.Read(ctx, j.archiveDir, period.start, period.end, nil)
+func (j *UsageJob) outputFor(period usagePeriod) (usageOutput, error) {
+	output := usageOutput{usagePeriod: period, writer: j.monthly, revision: period.stem}
+	if period.weekly {
+		output.writer = j.weekly
+	}
+	if j.costs == nil {
+		return output, nil
+	}
+	revision, err := j.costs.Revision(billing.ClosedPeriod(period.start, period.end), period.weekly)
+	if err != nil {
+		return usageOutput{}, err
+	}
+	output.revision += "/billing-" + revision
+	output.hasCosts = revision != ""
+	return output, nil
+}
+
+func (j *UsageJob) writePeriod(ctx context.Context, output usageOutput, inventory map[string]instance.InventoryVM, flavors []instance.Flavor, inventoryErr error) error {
+	summaries, issues, err := history.ReadWorkload(ctx, j.archiveDir, j.legacyDir, output.start, output.end)
 	if err != nil {
 		return err
 	}
-	return j.workbooks.WriteXLSM(ctx, period.file, period.key(), usageSheet(period, inventory, summaries, len(issues)))
+	var costs *billing.Report
+	if output.hasCosts {
+		report, err := j.costs.Read(billing.ClosedPeriod(output.start, output.end), output.weekly)
+		if err != nil {
+			return fmt.Errorf("read billing archive: %w", err)
+		}
+		costs = &report
+	}
+	report := buildUsageReport(output.usagePeriod, inventory, summaries, flavors, costs, issues, j.management)
+	if inventoryErr != nil {
+		report.InventoryIssue = inventoryErr.Error()
+	}
+	return output.writer.WriteTable(ctx, output.stem, output.revision, report, usageSheet(report))
 }
 
-func (p usagePeriod) key() string {
-	return p.start.Format("2006-01-02")
+func newUsagePeriod(start, end time.Time, weekly bool) usagePeriod {
+	stem := "vm-load-monthly-" + start.Format("2006-01")
+	if weekly {
+		stem = "vm-load-weekly-" + start.Format(time.DateOnly)
+	}
+	return usagePeriod{stem: stem, start: start, end: end, weekly: weekly}
 }
 
 func closedUsagePeriods(now time.Time) []usagePeriod {
-	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
-	daysSinceMonday := (int(today.Weekday()) + 6) % 7
-	weekEnd := today.AddDate(0, 0, -daysSinceMonday)
-	monthEnd := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, now.Location())
+	weekStart, weekEnd := calendar.ClosedWeek(now)
+	monthEnd := calendar.MonthStart(now)
 	return []usagePeriod{
-		{file: "vm-load-weekly.xlsm", start: weekEnd.AddDate(0, 0, -7), end: weekEnd},
-		{file: "vm-load-monthly.xlsm", start: monthEnd.AddDate(0, -1, 0), end: monthEnd},
+		newUsagePeriod(weekStart, weekEnd, true),
+		newUsagePeriod(monthEnd.AddDate(0, -1, 0), monthEnd, false),
 	}
 }

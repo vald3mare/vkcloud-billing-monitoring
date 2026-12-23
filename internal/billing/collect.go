@@ -32,7 +32,7 @@ func (c *collector) runAt(ctx context.Context, now time.Time) error {
 }
 
 func (c *collector) runCalendar(ctx context.Context, now, previousMonth time.Time) error {
-	weekStart, weekEnd := calendar.ClosedWeek(now)
+	weekStart, _ := calendar.ClosedWeek(now)
 	hasMonth, monthErr := c.writer.HasMonthly(previousMonth.Format(monthLayout))
 	hasWeek, weekErr := c.writer.HasWeekly(weekStart.Format(dayLayout))
 	monthDue := monthErr == nil && !hasMonth
@@ -48,18 +48,37 @@ func (c *collector) runCalendar(ctx context.Context, now, previousMonth time.Tim
 		monthErr = c.collect(ctx, previousMonth, now, vms)
 	}
 	if weekDue {
-		report, err := c.collectCharges(ctx, ClosedPeriod(weekStart, weekEnd), false, vms)
-		if err == nil {
-			report.Weekly = true
-			err = c.writer.Write(ctx, report)
-		}
-		weekErr = err
+		weekErr = c.collectWeek(ctx, weekStart, vms)
 	}
 	return errors.Join(monthErr, weekErr)
 }
 
 func (c *collector) RunMonth(ctx context.Context, month string) error {
 	return c.runMonthAt(ctx, month, time.Now())
+}
+
+func (c *collector) RunWeek(ctx context.Context, week string) error {
+	start, err := time.ParseInLocation(time.DateOnly, week, c.location)
+	if err != nil || start.Weekday() != time.Monday || start.Format(time.DateOnly) != week {
+		return fmt.Errorf("нужна дата понедельника в формате YYYY-MM-DD")
+	}
+	if start.AddDate(0, 0, 7).After(time.Now()) {
+		return fmt.Errorf("неделя ещё не закрыта")
+	}
+	vms, err := c.inventory.ListVMs(ctx)
+	if err != nil {
+		return fmt.Errorf("list VMs: %w", err)
+	}
+	return c.collectWeek(ctx, start, vms)
+}
+
+func (c *collector) collectWeek(ctx context.Context, start time.Time, vms []VM) error {
+	report, err := c.collectCharges(ctx, ClosedPeriod(start, start.AddDate(0, 0, 7)), false, vms)
+	if err != nil {
+		return err
+	}
+	report.Weekly = true
+	return c.writer.Write(ctx, report)
 }
 
 func (c *collector) runMonthAt(ctx context.Context, value string, now time.Time) error {
@@ -70,9 +89,6 @@ func (c *collector) runMonthAt(ctx context.Context, value string, now time.Time)
 	current := monthStart(now, c.location)
 	if month.After(current) {
 		return fmt.Errorf("billing month %s is in the future", value)
-	}
-	if c.calendarReports && month.Equal(current) {
-		return fmt.Errorf("billing month %s is still open", value)
 	}
 	vms, err := c.inventory.ListVMs(ctx)
 	if err != nil {

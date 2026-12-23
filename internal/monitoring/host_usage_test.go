@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"cloud-manager/internal/instance"
 )
 
 type rangeSourceFunc func(context.Context, RangeQuery) ([]Series, error)
@@ -46,7 +48,8 @@ func TestCollectorHostUsage(t *testing.T) {
 				switch query.Name {
 				case CPUUsagePercent:
 					if !strings.Contains(query.Expression, "cpu_usage_idle") ||
-						!strings.Contains(query.Expression, "cpu_usage_system") {
+						!strings.Contains(query.Expression, `cpu!="cpu-total"`) ||
+						strings.Contains(query.Expression, "cpu_usage_user") {
 						t.Errorf("unexpected CPU expression: %s", query.Expression)
 					}
 					return []Series{point(known, "40"), point(unknown, "100")}, nil
@@ -95,4 +98,37 @@ func TestCollectorHostUsage(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestInventoryDrivesCanonicalQueriesEvenWithoutConfiguredMetrics(t *testing.T) {
+	ids := []string{"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"}
+	var names []string
+	source := rangeSourceFunc(func(_ context.Context, query RangeQuery) ([]Series, error) {
+		names = append(names, query.Name)
+		if query.Name == "failing-custom" {
+			return nil, errors.New("unavailable")
+		}
+		if !strings.Contains(query.Expression, strings.Join(ids, "|")) ||
+			strings.Contains(query.Expression, "cpu_usage_user") {
+			t.Errorf("unexpected query %s", query.Expression)
+		}
+		return nil, nil
+	})
+	writer := &sink{}
+	collector := NewInventoryCollector(source, fixedInventory{{ID: ids[1]}, {ID: ids[0]}}, writer, []Query{
+		{Name: "failing-custom"}, {Name: CPUUsagePercent, Expression: "cpu_usage_user"},
+	}, time.Hour, time.Minute, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err := collector.Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(names, []string{"failing-custom", CPUUsagePercent, RAMUsagePercent, RAMAvailablePercent, SwapUsagePercent}) ||
+		len(writer.report.Inventory) != len(ids) || writer.report.InventoryAt == nil {
+		t.Fatalf("unexpected report or queries: %+v, %v", writer.report, names)
+	}
+}
+
+type fixedInventory []instance.InventoryVM
+
+func (i fixedInventory) ComputeInventory(context.Context) ([]instance.InventoryVM, []instance.Flavor, error) {
+	return i, nil, nil
 }

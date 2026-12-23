@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"cloud-manager/internal/instance"
 	"cloud-manager/internal/monitoring"
 	"cloud-manager/internal/monitoring/statistics"
 )
@@ -27,40 +28,55 @@ type archivedSeries struct {
 	points map[float64]string
 }
 
-func Read(ctx context.Context, directory string, start, end time.Time, vmIDs []string) (map[string]*Summary, []string, error) {
-	return read(ctx, directory, start, end, vmIDs, false)
+func Read(ctx context.Context, directory string, start, end time.Time, vmIDs []string, legacy ...string) (map[string]*Summary, []string, error) {
+	return read(ctx, append(legacy, directory), start, end, vmIDs, false)
 }
 
-func ReadWorkload(ctx context.Context, directory string, start, end time.Time) (map[string]*Summary, []string, error) {
-	return read(ctx, directory, start, end, nil, true)
+func ReadWorkload(ctx context.Context, directory, legacy string, start, end time.Time) (map[string]*Summary, []string, error) {
+	return read(ctx, []string{legacy, directory}, start, end, nil, true)
 }
 
-func read(ctx context.Context, directory string, start, end time.Time, vmIDs []string, workload bool) (map[string]*Summary, []string, error) {
+func read(ctx context.Context, directories []string, start, end time.Time, vmIDs []string, workload bool) (map[string]*Summary, []string, error) {
 	byVM := make(map[string]map[seriesKey]*archivedSeries, len(vmIDs))
 	for _, id := range vmIDs {
 		byVM[id] = make(map[seriesKey]*archivedSeries)
 	}
 	var issues []string
-	entries, err := os.ReadDir(directory)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
+	names, paths, err := snapshots(directories)
+	if err != nil {
 		return nil, nil, err
 	}
-	for _, entry := range entries {
+	allocations := make(map[string]Allocation)
+	var before *monitoring.Report
+	for _, name := range names {
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err
 		}
-		name := entry.Name()
-		if entry.IsDir() || !strings.HasPrefix(name, "metrics-") || !strings.HasSuffix(name, ".json") {
-			continue
-		}
 		stamp := strings.TrimSuffix(strings.TrimPrefix(name, "metrics-"), ".json")
-		if fileEnd, err := time.Parse("20060102T150405Z", stamp); err == nil && fileEnd.Add(time.Second).Before(start) {
+		first := start
+		if workload {
+			first = start.AddDate(0, 0, -1)
+		}
+		if fileEnd, err := time.Parse("20060102T150405Z", stamp); err == nil && fileEnd.Add(time.Second).Before(first) {
 			continue
 		}
-		snapshot, err := readSnapshot(filepath.Join(directory, name))
+		snapshot, err := readSnapshot(paths[name])
 		if err != nil {
 			issues = append(issues, name)
 			continue
+		}
+		if workload && snapshot.InventoryAt != nil {
+			at := *snapshot.InventoryAt
+			switch {
+			case !at.After(start) && !at.Before(first):
+				before = &snapshot
+			case at.After(start) && at.Before(end.AddDate(0, 0, 1)):
+				if before != nil {
+					trackInventory(allocations, *before, end)
+					before = nil
+				}
+				trackInventory(allocations, snapshot, end)
+			}
 		}
 		if snapshot.End.Before(start) || !snapshot.Start.Before(end) {
 			continue
@@ -73,6 +89,11 @@ func read(ctx context.Context, directory string, start, end time.Time, vmIDs []s
 		addSnapshot(byVM, snapshot, step, start, end, vmIDs == nil)
 	}
 
+	for id := range allocations {
+		if byVM[id] == nil {
+			byVM[id] = make(map[seriesKey]*archivedSeries)
+		}
+	}
 	summaries := make(map[string]*Summary, len(byVM))
 	for id, series := range byVM {
 		if err := ctx.Err(); err != nil {
@@ -80,13 +101,68 @@ func read(ctx context.Context, directory string, start, end time.Time, vmIDs []s
 		}
 		summary := summarizeHistory(series, start, end, len(issues) > 0)
 		if workload {
-			summary.Utilization = utilization(series, start)
+			summary.Workload, summary.Utilization = workloadStats(series, start, end)
+			summary.Workload.Allocation = allocations[id]
 		}
 		summaries[id] = summary
 	}
 	return summaries, issues, nil
 }
 
+func snapshots(directories []string) ([]string, map[string]string, error) {
+	paths := make(map[string]string)
+	for _, directory := range directories {
+		if directory == "" {
+			continue
+		}
+		entries, err := os.ReadDir(directory)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, nil, err
+		}
+		for _, entry := range entries {
+			name := entry.Name()
+			if !entry.IsDir() && strings.HasPrefix(name, "metrics-") && strings.HasSuffix(name, ".json") {
+				paths[name] = filepath.Join(directory, name)
+			}
+		}
+	}
+	names := make([]string, 0, len(paths))
+	for name := range paths {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	return names, paths, nil
+}
+
+func trackInventory(allocations map[string]Allocation, snapshot monitoring.Report, end time.Time) {
+	at := *snapshot.InventoryAt
+	for _, vm := range snapshot.Inventory {
+		id := strings.ToLower(vm.ID)
+		if id == "" || vm.Shape.VCPUs <= 0 || vm.Shape.RAMMiB <= 0 {
+			continue
+		}
+		allocation, found := allocations[id]
+		if !found {
+			if !at.Before(end) {
+				continue
+			}
+			allocation.Shape = vm.Shape
+			allocation.From = at
+		} else if !SameAllocation(allocation.Shape, vm.Shape) {
+			allocation.Changed = true
+		}
+		allocation.Protected = allocation.Protected || vm.Protected || vm.Shape.Specialized
+		if at.After(allocation.Through) {
+			allocation.Through = at
+		}
+		allocations[id] = allocation
+	}
+}
+
+func SameAllocation(a, b instance.Flavor) bool {
+	return a.ID == b.ID && a.Name == b.Name && a.VCPUs == b.VCPUs && a.RAMMiB == b.RAMMiB &&
+		a.DiskGiB == b.DiskGiB && a.EphemeralGiB == b.EphemeralGiB && a.SwapMiB == b.SwapMiB
+}
 func readSnapshot(path string) (monitoring.Report, error) {
 	file, err := os.Open(path)
 	if err != nil {
@@ -119,8 +195,15 @@ func addSnapshot(byVM map[string]map[seriesKey]*archivedSeries, snapshot monitor
 			labels, _ := json.Marshal(series.Labels)
 			expression := result.Query.Expression
 			switch result.Query.Name {
-			case monitoring.CPUUsagePercent, monitoring.RAMUsagePercent:
-				expression = result.Query.Name
+			case monitoring.CPUUsagePercent:
+				if result.Query.Namespace == "mcs/vm" && strings.Contains(expression, "cpu_usage_idle") &&
+					!strings.Contains(expression, "cpu_usage_user") && !strings.Contains(expression, "cpu_usage_system") {
+					expression = result.Query.Name
+				}
+			case monitoring.RAMUsagePercent, monitoring.RAMAvailablePercent, monitoring.SwapUsagePercent:
+				if result.Query.Namespace == "mcs/vm" && canonicalMemoryQuery(result.Query) {
+					expression = result.Query.Name
+				}
 			}
 			key := seriesKey{result.Query.Namespace, expression, string(labels)}
 			history := vm[key]
@@ -133,13 +216,26 @@ func addSnapshot(byVM map[string]map[seriesKey]*archivedSeries, snapshot monitor
 			history.step = min(history.step, step)
 			for _, point := range series.Values {
 				if point.Timestamp >= from && point.Timestamp < to {
-					if _, valid := statistics.ParseValue(point.Value); valid {
+					_, exists := history.points[point.Timestamp]
+					if _, valid := statistics.ParseValue(point.Value); valid || !exists {
 						history.points[point.Timestamp] = point.Value
 					}
 				}
 			}
 		}
 	}
+}
+
+func canonicalMemoryQuery(query monitoring.Query) bool {
+	switch query.Name {
+	case monitoring.RAMUsagePercent:
+		return strings.Contains(query.Expression, "mem_used_percent")
+	case monitoring.RAMAvailablePercent:
+		return strings.Contains(query.Expression, "mem_available_percent")
+	case monitoring.SwapUsagePercent:
+		return strings.Contains(query.Expression, "swap_used_percent")
+	}
+	return false
 }
 
 func summarizeHistory(series map[seriesKey]*archivedSeries, start, end time.Time, archiveIssues bool) *Summary {
@@ -156,6 +252,9 @@ func summarizeHistory(series map[seriesKey]*archivedSeries, start, end time.Time
 		slots := make(map[int64]bool)
 		values := make([]string, 0, len(history.points))
 		for timestamp, value := range history.points {
+			if _, valid := statistics.ParseValue(value); !valid {
+				continue
+			}
 			values = append(values, value)
 			slots[int64((timestamp-float64(start.Unix()))/history.step.Seconds())] = true
 		}

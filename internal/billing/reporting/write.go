@@ -2,56 +2,44 @@ package reporting
 
 import (
 	"context"
-	"io"
 	"time"
 
 	"cloud-manager/internal/billing"
-	"cloud-manager/internal/reporting"
 )
 
 func (w *Writer) HasMonthly(month string) (bool, error) {
-	return w.hasReport("monthly-"+month, "billing-summary-"+month, month)
+	if w.monthly != nil {
+		return w.monthly.HasTable("billing-monthly-"+month, month)
+	}
+	return w.files.Exists("monthly-"+month+".json", "monthly-"+month+".csv", "monthly-"+month+".xlsx")
 }
 
 func (w *Writer) HasWeekly(start string) (bool, error) {
 	stem := "billing-weekly-" + start
-	return w.hasReport(stem, stem, start)
-}
-
-func (w *Writer) hasReport(stem, workbook, period string) (bool, error) {
-	exists, err := w.files.Exists(stem+".json", stem+".csv")
-	if err != nil || !exists || w.workbooks == nil {
-		return exists, err
+	if w.weekly != nil {
+		return w.weekly.HasTable(stem, start)
 	}
-	return w.workbooks.HasXLSM(workbook+".xlsm", period)
+	return w.files.Exists(stem+".json", stem+".csv", stem+".xlsx")
 }
 
 func (w *Writer) Write(ctx context.Context, report billing.Report) error {
+	if w.monthly != nil && (report.Monthly || report.Weekly) {
+		stem, err := report.CalendarStem()
+		if err != nil {
+			return err
+		}
+		if report.Weekly {
+			return w.weekly.WriteTable(ctx, stem, report.Period.DateFrom, report, billingSheet(report))
+		}
+		date, err := time.Parse(time.DateOnly, report.Period.DateFrom)
+		if err != nil {
+			return err
+		}
+		return w.monthly.WriteTable(ctx, stem, date.Format("2006-01"), report, billingSheet(report))
+	}
 	base, err := report.ArchiveStem()
 	if err != nil {
 		return err
 	}
-	outputs := []reporting.Output{{Name: base + ".csv", Encode: func(output io.Writer) error {
-		return writeCSV(output, report)
-	}}}
-	if w.workbooks == nil {
-		outputs = append(outputs, reporting.Output{Name: base + ".xlsx", Encode: func(output io.Writer) error {
-			return reporting.WriteXLSX(ctx, output, billingSheet(report))
-		}})
-	}
-	if _, err := w.files.Write(ctx, base+".json", report, outputs...); err != nil {
-		return err
-	}
-	if w.workbooks != nil {
-		if report.Weekly {
-			return w.workbooks.WriteXLSM(ctx, base+".xlsm", report.Period.DateFrom, billingSheet(report))
-		}
-		date, err := time.Parse("2006-01-02", report.Period.DateFrom)
-		if err != nil {
-			return err
-		}
-		month := date.Format("2006-01")
-		return w.workbooks.WriteXLSM(ctx, "billing-summary-"+month+".xlsm", month, billingSheet(report))
-	}
-	return nil
+	return w.files.WriteTable(ctx, base, report.Period.DateFrom, report, billingSheet(report))
 }

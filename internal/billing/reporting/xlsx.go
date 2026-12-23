@@ -20,11 +20,15 @@ func billingSheet(report billing.Report) reporting.Sheet {
 			decimalCell(vm.Categories["ip"].Total), decimalCell(vm.Categories["other"].Total),
 		})
 	}
+	period := "Закрытый период"
+	if !report.Monthly && !report.Weekly {
+		period = "Текущий месяц, на дату выгрузки"
+	}
 	sheet.Footer = [][]any{
 		totalRow("Итого по проекту", report.Total),
 		totalRow("Непривязанные расходы", report.Unattributed.Cost),
 		{"Проект", report.ProjectPID},
-		{"Период", report.Period.DateFrom + " — " + report.Period.DateTo, report.Period.Timezone},
+		{period, report.Period.DateFrom + " — " + report.Period.DateTo, report.Period.Timezone},
 	}
 	return sheet
 }

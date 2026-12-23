@@ -11,10 +11,10 @@ import (
 	"strings"
 )
 
-func (w *Writer) Exists(jsonName, csvName string) (bool, error) {
+func (w *Writer) Exists(names ...string) (bool, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	for _, name := range []string{jsonName, csvName} {
+	for _, name := range names {
 		info, err := os.Stat(filepath.Join(w.directory, name))
 		if errors.Is(err, os.ErrNotExist) {
 			return false, nil

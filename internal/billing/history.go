@@ -12,7 +12,7 @@ func (c *collector) addHistory(ctx context.Context, report *Report, start time.T
 	for _, vm := range report.VMs {
 		ids = append(ids, vm.ID)
 	}
-	summaries, issues, err := history.Read(ctx, c.archiveDir, start, start.AddDate(0, 1, 0), ids)
+	summaries, issues, err := history.Read(ctx, c.archiveDir, start, start.AddDate(0, 1, 0), ids, c.legacyArchive)
 	if err != nil {
 		return err
 	}

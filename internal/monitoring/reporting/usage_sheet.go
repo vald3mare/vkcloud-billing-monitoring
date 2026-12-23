@@ -4,33 +4,39 @@ import (
 	"cmp"
 	"slices"
 	"strings"
+	"time"
 
+	"cloud-manager/internal/billing"
 	"cloud-manager/internal/instance"
 	"cloud-manager/internal/monitoring"
 	"cloud-manager/internal/monitoring/history"
 	"cloud-manager/internal/reporting"
+	"cloud-manager/internal/rightsizing"
 )
 
-type usageMetric struct {
-	metricStats
-	expected int64
-	covered  float64
-}
-
-func usageSheet(period usagePeriod, inventory map[string]instance.InventoryVM, summaries map[string]*history.Summary, archiveIssues int) reporting.Sheet {
-	sheet := reporting.Sheet{Name: "Нагрузка ВМ", Columns: []reporting.Column{
-		{Header: "Имя ВМ", Width: 32}, {Header: "UUID", Width: 40}, {Header: "Hostname", Width: 28},
-		{Header: "CPU среднее, %", Width: 21, Decimal: true}, {Header: "CPU максимум, %", Width: 22, Decimal: true},
-		{Header: "RAM среднее, %", Width: 21, Decimal: true}, {Header: "RAM максимум, %", Width: 22, Decimal: true},
-		{Header: "Покрытие CPU, %", Width: 22, Decimal: true}, {Header: "Покрытие RAM, %", Width: 22, Decimal: true},
-		{Header: "Статус Nova", Width: 21}, {Header: "Зона", Width: 22}, {Header: "Тип ВМ", Width: 25}, {Header: "IP-адреса", Width: 40},
-	}}
+func buildUsageReport(period usagePeriod, inventory map[string]instance.InventoryVM, summaries map[string]*history.Summary, flavors []instance.Flavor, costs *billing.Report, issues []string, management string) UsageReport {
+	report := UsageReport{
+		Start: period.start, EndExclusive: period.end, Policy: rightsizing.DefaultPolicy(),
+		IdleCPU: history.IdleCPUPercent, HighLoad: history.HighLoadPercent,
+		VMs: []VMUsage{}, ArchiveIssues: issues,
+	}
 	seen := make(map[string]bool, len(inventory)+len(summaries))
 	for id := range inventory {
 		seen[id] = true
 	}
 	for id := range summaries {
 		seen[id] = true
+	}
+	byVM := make(map[string]billing.VMReport)
+	if costs != nil {
+		report.Unattributed = &costs.Unattributed.Cost
+		for _, vm := range costs.VMs {
+			id := strings.ToLower(vm.ID)
+			if id != "" {
+				seen[id] = true
+				byVM[id] = vm
+			}
+		}
 	}
 	ids := make([]string, 0, len(seen))
 	for id := range seen {
@@ -39,58 +45,124 @@ func usageSheet(period usagePeriod, inventory map[string]instance.InventoryVM, s
 	slices.Sort(ids)
 	for _, id := range ids {
 		vm, present := inventory[id]
-		status := vm.Status
-		if !present {
-			status = "Нет в Nova"
-		}
-		var cpu, ram usageMetric
-		var hostname string
+		vm.ID = id
+		row := VMUsage{VM: vm, Present: present}
 		if summary := summaries[id]; summary != nil {
+			row.Workload, row.Utilization = summary.Workload, summary.Utilization
 			for _, metric := range summary.Series {
-				hostname = cmp.Or(hostname, metric.Labels["hostname"], metric.Labels["host"])
-				switch metric.Query.Name {
-				case monitoring.CPUUsagePercent:
-					cpu.add(metric)
-				case monitoring.RAMUsagePercent:
-					ram.add(metric)
-				}
+				row.Hostname = cmp.Or(row.Hostname, metric.Labels["hostname"], metric.Labels["host"])
 			}
 		}
-		sheet.Rows = append(sheet.Rows, []any{
-			cmp.Or(vm.Name, hostname), id, hostname, cpu.average(), cpu.peak(), ram.average(), ram.peak(),
-			cpu.coverage(), ram.coverage(), status, vm.Zone, vm.Flavor, strings.Join(vm.Addresses, ", "),
-		})
+		if billed, ok := byVM[id]; ok {
+			row.VM.Name = cmp.Or(row.VM.Name, billed.Name)
+			row.Cost = &billed.Cost
+		}
+		row.VM.Name = cmp.Or(row.VM.Name, row.Hostname)
+		if !present {
+			row.VM.Status = "absent_from_nova"
+		}
+		allocation := row.Workload.Allocation
+		hasEvidence := !allocation.From.IsZero()
+		row.Advice = report.Policy.Recommend(rightsizing.Input{
+			VM: vm, Present: present,
+			Managed:           strings.EqualFold(id, management) || allocation.Protected,
+			AllocationKnown:   hasEvidence && !allocation.From.After(period.start) && !allocation.Through.Before(period.end) && len(issues) == 0,
+			AllocationChanged: allocation.Changed || hasEvidence && vm.Shape.VCPUs > 0 && !history.SameAllocation(allocation.Shape, vm.Shape),
+			CPU:               row.Workload.CPU, RAM: row.Workload.RAM, Available: row.Workload.Available, Swap: row.Workload.Swap,
+		}, flavors)
+		report.VMs = append(report.VMs, row)
 	}
-	sheet.Footer = [][]any{{"Период", period.start.Format("2006-01-02") + " — " + period.end.AddDate(0, 0, -1).Format("2006-01-02"), period.start.Location().String()}}
-	if archiveIssues > 0 {
-		sheet.Footer = append(sheet.Footer, []any{"Ошибки в архиве", archiveIssues})
+	return report
+}
+
+func usageSheet(report UsageReport) reporting.Sheet {
+	sheet := reporting.Sheet{Name: "Нагрузка ВМ", Columns: []reporting.Column{
+		{Header: "name", Width: 32}, {Header: "current_vcpu", Width: 16}, {Header: "recommended_vcpu", Width: 20},
+		{Header: "current_ram_gib", Width: 19, Decimal: true}, {Header: "recommended_ram_gib", Width: 23, Decimal: true},
+		{Header: "recommended_flavor", Width: 24}, {Header: "recommendation", Width: 23}, {Header: "reason", Width: 54},
+		{Header: "cost_total", Width: 18, Decimal: true}, {Header: "cost_money", Width: 18, Decimal: true}, {Header: "cost_bonus", Width: 18, Decimal: true},
+	}}
+	sheet.Columns = append(sheet.Columns, utilizationColumns("cpu")...)
+	sheet.Columns = append(sheet.Columns, utilizationColumns("ram")...)
+	sheet.Columns = append(sheet.Columns,
+		reporting.Column{Header: "cpu_idle_percent", Width: 19, Decimal: true},
+		reporting.Column{Header: "cpu_high_percent", Width: 19, Decimal: true},
+		reporting.Column{Header: "ram_high_percent", Width: 19, Decimal: true},
+		reporting.Column{Header: "vm_uuid", Width: 40}, reporting.Column{Header: "status", Width: 19},
+		reporting.Column{Header: "flavor", Width: 23}, reporting.Column{Header: "zone", Width: 18},
+		reporting.Column{Header: "hostname", Width: 26}, reporting.Column{Header: "ip_addresses", Width: 32},
+		reporting.Column{Header: "cpu_samples", Width: 15}, reporting.Column{Header: "ram_samples", Width: 15},
+		reporting.Column{Header: "cpu_coverage_percent", Width: 23, Decimal: true},
+		reporting.Column{Header: "ram_coverage_percent", Width: 23, Decimal: true},
+		reporting.Column{Header: "ram_available_min", Width: 20, Decimal: true},
+		reporting.Column{Header: "swap_max", Width: 15, Decimal: true},
+	)
+	for _, row := range report.VMs {
+		var recommended instance.Flavor
+		if row.Advice.Recommended != nil {
+			recommended = *row.Advice.Recommended
+		}
+		var total, money, bonus any
+		if row.Cost != nil {
+			total = reporting.DecimalCell(row.Cost.Total.String())
+			money = reporting.DecimalCell(row.Cost.Money.String())
+			bonus = reporting.DecimalCell(row.Cost.Bonus.String())
+		}
+		values := []any{
+			row.VM.Name, positive(row.VM.Shape.VCPUs), positive(recommended.VCPUs),
+			gib(row.VM.Shape.RAMMiB), gib(recommended.RAMMiB), recommended.Name, string(row.Advice.Status), row.Advice.Reason,
+			total, money, bonus,
+		}
+		values = append(values, utilizationValues(row.Workload.CPU)...)
+		values = append(values, utilizationValues(row.Workload.RAM)...)
+		values = append(values,
+			optionalNumber(row.Utilization.CPUIdle), optionalNumber(row.Utilization.CPUHigh), optionalNumber(row.Utilization.RAMHigh),
+			row.VM.ID, row.VM.Status, row.VM.Flavor, row.VM.Zone, row.Hostname, strings.Join(row.VM.Addresses, ", "),
+			row.Workload.CPU.Samples, row.Workload.RAM.Samples, row.Workload.CPU.CoveragePercent, row.Workload.RAM.CoveragePercent,
+			optionalNumber(row.Workload.Available.Min), optionalNumber(row.Workload.Swap.Max),
+		)
+		sheet.Rows = append(sheet.Rows, values)
+	}
+	sheet.Footer = [][]any{{"Период", report.Start.Format(time.DateOnly) + " — " + report.EndExclusive.AddDate(0, 0, -1).Format(time.DateOnly), report.Start.Location().String()}}
+	if report.Unattributed != nil {
+		sheet.Footer = append(sheet.Footer, []any{"Непривязанные расходы", nil, nil, nil, nil, nil, nil, nil, reporting.DecimalCell(report.Unattributed.Total.String())})
 	}
 	return sheet
 }
 
-func (m *usageMetric) add(metric history.MetricSummary) {
-	m.metricStats.add(metric.Summary)
-	m.expected += metric.ExpectedSamples
-	m.covered += float64(metric.ExpectedSamples) * metric.Summary.CoveragePercent
+func utilizationColumns(prefix string) []reporting.Column {
+	fields := []string{"min", "avg", "median", "p95", "max"}
+	columns := make([]reporting.Column, 0, len(fields))
+	for _, name := range fields {
+		columns = append(columns, reporting.Column{Header: prefix + "_" + name, Width: 14, Decimal: true})
+	}
+	return columns
 }
 
-func (m *usageMetric) average() any {
-	if m.samples == 0 {
+func utilizationValues(summary monitoring.Summary) []any {
+	return []any{
+		optionalNumber(summary.Min), optionalNumber(summary.Avg), optionalNumber(summary.Median),
+		optionalNumber(summary.P95), optionalNumber(summary.Max),
+	}
+}
+
+func optionalNumber(value *float64) any {
+	if value == nil {
 		return nil
 	}
-	return m.value
+	return *value
 }
 
-func (m *usageMetric) peak() any {
-	if m.maximum == nil {
+func positive(value int) any {
+	if value <= 0 {
 		return nil
 	}
-	return *m.maximum
+	return value
 }
 
-func (m *usageMetric) coverage() float64 {
-	if m.expected == 0 {
-		return 0
+func gib(value int) any {
+	if value <= 0 {
+		return nil
 	}
-	return m.covered / float64(m.expected)
+	return float64(value) / 1024
 }

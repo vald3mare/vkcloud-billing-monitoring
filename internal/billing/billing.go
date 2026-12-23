@@ -11,6 +11,7 @@ import (
 type Collector interface {
 	Run(ctx context.Context) error
 	RunMonth(ctx context.Context, month string) error
+	RunWeek(ctx context.Context, week string) error
 }
 
 type Period struct {
@@ -118,22 +119,23 @@ type reportWriter interface {
 }
 
 type collector struct {
-	inventory   inventorySource
-	charges     chargeSource
-	writer      reportWriter
-	archiveDir  string
-	pid         string
-	location    *time.Location
+	inventory       inventorySource
+	charges         chargeSource
+	writer          reportWriter
+	archiveDir      string
+	pid             string
+	location        *time.Location
 	calendarReports bool
+	legacyArchive   string
 }
 
 func NewCollector(inventory inventorySource, charges chargeSource, writer reportWriter, archiveDir, pid string, location *time.Location) Collector {
 	return &collector{inventory: inventory, charges: charges, writer: writer, archiveDir: archiveDir, pid: pid, location: location}
 }
 
-func NewCalendarCollector(inventory inventorySource, charges chargeSource, writer reportWriter, archiveDir, pid string, location *time.Location) Collector {
+func NewCalendarCollector(inventory inventorySource, charges chargeSource, writer reportWriter, archiveDir, legacyArchive, pid string, location *time.Location) Collector {
 	return &collector{
 		inventory: inventory, charges: charges, writer: writer, archiveDir: archiveDir,
-		pid: pid, location: location, calendarReports: true,
+		pid: pid, location: location, calendarReports: true, legacyArchive: legacyArchive,
 	}
 }

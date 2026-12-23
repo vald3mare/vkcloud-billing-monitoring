@@ -14,6 +14,10 @@ func Calculate(values []string, expectedSamples int64) Summary {
 		}
 	}
 
+	return CalculateNumbers(numbers, expectedSamples)
+}
+
+func CalculateNumbers(numbers []float64, expectedSamples int64) Summary {
 	summary := Summary{Samples: len(numbers)}
 	if summary.Samples == 0 {
 		return summary
