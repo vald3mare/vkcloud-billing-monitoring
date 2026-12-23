@@ -65,6 +65,10 @@ func run(logger *slog.Logger) error {
 	if err != nil {
 		return fmt.Errorf("create VK Cloud client: %w", err)
 	}
+	location, err := time.LoadLocation(cfg.Calendar.Timezone)
+	if err != nil {
+		return err
+	}
 
 	instanceDryRun := cfg.Instances.DryRun || *dryRun
 	var jobs []scheduler.Registration
@@ -80,20 +84,23 @@ func run(logger *slog.Logger) error {
 
 	if cfg.Metrics.Enabled {
 		writer := reporting.NewWriter(cfg.Metrics.OutputDir)
-		collector := monitoring.NewCollector(cloud, writer, cfg.Metrics.Queries, cfg.Metrics.Lookback.Value(), cfg.Metrics.Step.Value(), logger)
+		if cfg.Reports != nil {
+			writer = reporting.NewArchiveWriter(cfg.Metrics.OutputDir)
+		}
+		snapshots := monitoring.NewCollector(cloud, writer, cfg.Metrics.Queries, cfg.Metrics.Lookback.Value(), cfg.Metrics.Step.Value(), logger)
+		var job scheduler.Job = snapshots
+		if cfg.Reports != nil {
+			job = reporting.NewUsageJob(snapshots, cloud, cfg.Metrics.OutputDir, cfg.Reports.OutputDir, location)
+		}
 		jobs = append(jobs, scheduler.Registration{
 			Name:     "metrics",
 			Interval: cfg.Metrics.Schedule.Interval.Value(),
 			Timeout:  cfg.Metrics.Schedule.Timeout.Value(),
-			Job:      collector,
+			Job:      job,
 		})
 	}
 
 	if cfg.Billing.Enabled {
-		location, err := time.LoadLocation(cfg.Calendar.Timezone)
-		if err != nil {
-			return err
-		}
 		collector, err := newBillingCollector(cfg, cloud, location)
 		if err != nil {
 			return err

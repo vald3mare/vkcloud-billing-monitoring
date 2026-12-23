@@ -183,3 +183,21 @@ func TestMonthBounds(t *testing.T) {
 		}
 	}
 }
+
+func TestMonthlyCollectorOnlyFetchesClosedMonth(t *testing.T) {
+	now := time.Date(2027, 1, 1, 1, 0, 0, 0, time.UTC)
+	source := &fakeCloud{money: "12.03"}
+	writer := &fakeWriter{reports: make(map[string]Report)}
+	c := NewMonthlyCollector(source, source, writer, t.TempDir(), "mcs123", time.UTC).(*collector)
+	for i := 0; i < 2; i++ {
+		if err := c.runAt(context.Background(), now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(source.periods) != 1 || source.periods[0].DateFrom != "2026-12-01" || source.periods[0].DateTo != "2026-12-31" {
+		t.Fatalf("unexpected billing periods: %+v", source.periods)
+	}
+	if err := c.runMonthAt(context.Background(), "2027-01", now); err == nil || len(source.periods) != 1 {
+		t.Fatalf("open month requested: %v, %+v", err, source.periods)
+	}
+}

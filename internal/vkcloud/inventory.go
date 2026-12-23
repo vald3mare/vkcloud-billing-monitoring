@@ -1,27 +1,40 @@
 package vkcloud
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 
-	"cloud-manager/internal/billing"
+	"cloud-manager/internal/instance"
 )
 
 type inventoryPage struct {
-	Servers []struct {
-		ID   string `json:"id"`
-		Name string `json:"name"`
-	} `json:"servers"`
-	Links []struct {
+	Servers []inventoryServer `json:"servers"`
+	Links   []struct {
 		Rel  string `json:"rel"`
 		Href string `json:"href"`
 	} `json:"servers_links"`
 }
 
-func (c *Client) ListVMs(ctx context.Context) ([]billing.VM, error) {
+type inventoryServer struct {
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Status string `json:"status"`
+	Zone   string `json:"OS-EXT-AZ:availability_zone"`
+	Flavor struct {
+		ID   string `json:"id"`
+		Name string `json:"original_name"`
+	} `json:"flavor"`
+	Addresses map[string][]struct {
+		Address string `json:"addr"`
+	} `json:"addresses"`
+}
+
+func (c *Client) ListVMs(ctx context.Context) ([]instance.InventoryVM, error) {
 	s, err := c.authenticated(ctx)
 	if err != nil {
 		return nil, err
@@ -37,7 +50,7 @@ func (c *Client) ListVMs(ctx context.Context) ([]billing.VM, error) {
 	path := address.EscapedPath()
 	visited := make(map[string]bool)
 	seen := make(map[string]bool)
-	var vms []billing.VM
+	var vms []instance.InventoryVM
 	for address != nil {
 		pageURL := address.String()
 		if visited[pageURL] {
@@ -56,7 +69,7 @@ func (c *Client) ListVMs(ctx context.Context) ([]billing.VM, error) {
 				return nil, fmt.Errorf("Nova inventory response missing server ID")
 			}
 			if !seen[server.ID] {
-				vms = append(vms, billing.VM{ID: server.ID, Name: server.Name})
+				vms = append(vms, server.vm())
 				seen[server.ID] = true
 			}
 		}
@@ -75,6 +88,22 @@ func (c *Client) ListVMs(ctx context.Context) ([]billing.VM, error) {
 		address = next
 	}
 	return vms, nil
+}
+
+func (s inventoryServer) vm() instance.InventoryVM {
+	var addresses []string
+	for _, network := range s.Addresses {
+		for _, address := range network {
+			if address.Address != "" {
+				addresses = append(addresses, address.Address)
+			}
+		}
+	}
+	slices.Sort(addresses)
+	return instance.InventoryVM{
+		ID: s.ID, Name: s.Name, Status: s.Status, Zone: s.Zone,
+		Flavor: cmp.Or(s.Flavor.Name, s.Flavor.ID), Addresses: slices.Compact(addresses),
+	}
 }
 
 func (c *Client) readInventory(ctx context.Context, token, address string, result any, optional bool) (bool, error) {

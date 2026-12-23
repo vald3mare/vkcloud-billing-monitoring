@@ -15,12 +15,13 @@ import (
 
 type vmMetrics struct {
 	hostname string
-	averages map[int]metricAverage
+	metrics  map[int]metricStats
 }
 
-type metricAverage struct {
+type metricStats struct {
 	value   float64
 	samples int
+	maximum *float64
 }
 
 func writeXLSX(ctx context.Context, output io.Writer, report monitoring.Report) error {
@@ -29,28 +30,27 @@ func writeXLSX(ctx context.Context, output io.Writer, report monitoring.Report) 
 		{Header: "start", Width: 27}, {Header: "end", Width: 27},
 	}}
 	byVM := make(map[string]*vmMetrics)
-	for _, result := range report.Results {
+	results := slices.Clone(report.Results)
+	slices.SortStableFunc(results, func(a, b monitoring.Result) int {
+		return cmp.Compare(metricOrder(a.Query.Name), metricOrder(b.Query.Name))
+	})
+	for _, result := range results {
 		avgColumn := len(sheet.Columns)
+		sheet.Columns = append(sheet.Columns, metricColumns(result.Query.Name)...)
 		for _, line := range result.Series {
 			id := strings.ToLower(line.Labels["vm_uuid"])
 			if id == "" {
 				continue
 			}
-			if len(sheet.Columns) == avgColumn {
-				sheet.Columns = append(sheet.Columns,
-					reporting.Column{Header: result.Query.Name + " avg", Width: 24, Decimal: true},
-					reporting.Column{Header: result.Query.Name + " samples", Width: 24},
-				)
-			}
 			vm := byVM[id]
 			if vm == nil {
-				vm = &vmMetrics{averages: make(map[int]metricAverage)}
+				vm = &vmMetrics{metrics: make(map[int]metricStats)}
 				byVM[id] = vm
 			}
 			vm.hostname = cmp.Or(vm.hostname, line.Labels["hostname"])
-			average := vm.averages[avgColumn]
-			average.add(line.Summary)
-			vm.averages[avgColumn] = average
+			stats := vm.metrics[avgColumn]
+			stats.add(line.Summary)
+			vm.metrics[avgColumn] = stats
 		}
 	}
 
@@ -65,10 +65,12 @@ func writeXLSX(ctx context.Context, output io.Writer, report monitoring.Report) 
 		vm := byVM[id]
 		row := make([]any, len(sheet.Columns))
 		row[0], row[1], row[2], row[3] = id, vm.hostname, start, end
-		for column, average := range vm.averages {
-			row[column+1] = average.samples
-			if average.samples > 0 {
-				row[column] = average.value
+		for column, stats := range vm.metrics {
+			if stats.samples > 0 {
+				row[column] = stats.value
+			}
+			if stats.maximum != nil {
+				row[column+1] = *stats.maximum
 			}
 		}
 		sheet.Rows = append(sheet.Rows, row)
@@ -76,7 +78,10 @@ func writeXLSX(ctx context.Context, output io.Writer, report monitoring.Report) 
 	return reporting.WriteXLSX(ctx, output, sheet)
 }
 
-func (a *metricAverage) add(summary monitoring.Summary) {
+func (a *metricStats) add(summary monitoring.Summary) {
+	if summary.Max != nil && (a.maximum == nil || *summary.Max > *a.maximum) {
+		a.maximum = summary.Max
+	}
 	if summary.Avg == nil || summary.Samples == 0 {
 		return
 	}
@@ -88,4 +93,29 @@ func (a *metricAverage) add(summary monitoring.Summary) {
 		a.value = a.value*(1-weight) + value*weight
 	}
 	a.samples += summary.Samples
+}
+
+func metricOrder(name string) int {
+	switch name {
+	case monitoring.CPUUsagePercent:
+		return 0
+	case monitoring.RAMUsagePercent:
+		return 1
+	default:
+		return 2
+	}
+}
+
+func metricColumns(name string) []reporting.Column {
+	average, maximum := name+" avg", name+" max"
+	switch name {
+	case monitoring.CPUUsagePercent:
+		average, maximum = "CPU среднее, %", "CPU максимум, %"
+	case monitoring.RAMUsagePercent:
+		average, maximum = "RAM среднее, %", "RAM максимум, %"
+	}
+	return []reporting.Column{
+		{Header: average, Width: 23, Decimal: true},
+		{Header: maximum, Width: 23, Decimal: true},
+	}
 }

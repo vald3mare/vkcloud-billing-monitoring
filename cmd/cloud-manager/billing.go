@@ -58,6 +58,10 @@ func newBillingCollector(cfg config.Config, cloud *vkcloud.Client, location *tim
 	if err != nil {
 		return nil, fmt.Errorf("configure VK Cloud Billing API: %w", err)
 	}
+	if cfg.Reports != nil {
+		writer := reporting.NewCalendarWriter(cfg.Billing.OutputDir, cfg.Reports.OutputDir)
+		return billing.NewCalendarCollector(cloud, charges, writer, cfg.Metrics.OutputDir, cfg.Billing.ProjectPID, location), nil
+	}
 	writer := reporting.NewWriter(cfg.Billing.OutputDir)
 	return billing.NewCollector(cloud, charges, writer, cfg.Metrics.OutputDir, cfg.Billing.ProjectPID, location), nil
 }

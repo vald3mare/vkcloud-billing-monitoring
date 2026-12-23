@@ -3,6 +3,8 @@ package billing
 import (
 	"fmt"
 	"time"
+
+	"cloud-manager/internal/calendar"
 )
 
 const (
@@ -19,8 +21,11 @@ func ParseMonth(value string, location *time.Location) (time.Time, error) {
 }
 
 func monthStart(now time.Time, location *time.Location) time.Time {
-	local := now.In(location)
-	return time.Date(local.Year(), local.Month(), 1, 0, 0, 0, 0, location)
+	return calendar.MonthStart(now.In(location))
+}
+
+func ClosedPeriod(start, end time.Time) Period {
+	return Period{DateFrom: start.Format(dayLayout), DateTo: end.AddDate(0, 0, -1).Format(dayLayout), Timezone: start.Location().String()}
 }
 
 func periodFor(month, now time.Time) Period {

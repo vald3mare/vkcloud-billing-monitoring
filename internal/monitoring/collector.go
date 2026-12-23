@@ -24,6 +24,9 @@ func (c *collector) Run(ctx context.Context) error {
 		}
 		report.Results = append(report.Results, Result{Query: query, Series: summarize(series, expectedSamples)})
 	}
+	if err := c.collectHostUsage(ctx, &report, expectedSamples); err != nil {
+		return err
+	}
 	path, err := c.writer.Write(ctx, report)
 	if err != nil {
 		return fmt.Errorf("write report: %w", err)

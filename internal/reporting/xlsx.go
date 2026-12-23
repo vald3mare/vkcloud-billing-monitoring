@@ -10,12 +10,22 @@ import (
 	"github.com/xuri/excelize/v2"
 )
 
-func WriteXLSX(ctx context.Context, output io.Writer, sheet Sheet) (err error) {
+func WriteXLSX(ctx context.Context, output io.Writer, sheet Sheet) error {
+	return writeWorkbook(ctx, output, sheet, "", "")
+}
+
+func writeWorkbook(ctx context.Context, output io.Writer, sheet Sheet, filename, period string) (err error) {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	book := excelize.NewFile()
 	defer func() { err = errors.Join(err, book.Close()) }()
+	if filename != "" {
+		book.Path = filename
+		if err := book.SetDocProps(&excelize.DocProperties{Subject: period}); err != nil {
+			return err
+		}
+	}
 	if err := book.SetDefaultFont("Arial"); err != nil {
 		return err
 	}

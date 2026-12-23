@@ -4,7 +4,8 @@ import (
 	"context"
 	"time"
 
-	"cloud-manager/internal/monitoring"
+	"cloud-manager/internal/instance"
+	"cloud-manager/internal/monitoring/history"
 )
 
 type Collector interface {
@@ -43,10 +44,7 @@ type ChargeDetail struct {
 	PricePeriod     string  `json:"resource_price_period,omitempty"`
 }
 
-type VM struct {
-	ID   string
-	Name string
-}
+type VM = instance.InventoryVM
 
 type ResourceLink struct {
 	ResourceType string
@@ -85,27 +83,24 @@ type Report struct {
 	ProjectPID    string     `json:"project_pid"`
 	Period        Period     `json:"period"`
 	Monthly       bool       `json:"monthly"`
+	Weekly        bool       `json:"weekly,omitempty"`
 	Total         Cost       `json:"total"`
 	VMs           []VMReport `json:"vms"`
 	Unattributed  Spending   `json:"unattributed"`
 	ArchiveIssues []string   `json:"monitoring_archive_issues,omitempty"`
 }
 
-type Monitoring struct {
-	Status          string          `json:"status"`
-	Samples         int             `json:"samples"`
-	ExpectedSamples int64           `json:"expected_samples"`
-	CoveragePercent float64         `json:"coverage_percent"`
-	Series          []MetricSummary `json:"series"`
+type Archive struct {
+	directory string
+	pid       string
 }
 
-type MetricSummary struct {
-	Query           monitoring.Query   `json:"query"`
-	Labels          map[string]string  `json:"labels"`
-	Step            string             `json:"step"`
-	ExpectedSamples int64              `json:"expected_samples"`
-	Summary         monitoring.Summary `json:"summary"`
+func NewArchive(directory, pid string) *Archive {
+	return &Archive{directory: directory, pid: pid}
 }
+
+type Monitoring = history.Summary
+type MetricSummary = history.MetricSummary
 
 type inventorySource interface {
 	ListVMs(ctx context.Context) ([]VM, error)
@@ -118,18 +113,27 @@ type chargeSource interface {
 
 type reportWriter interface {
 	HasMonthly(month string) (bool, error)
+	HasWeekly(start string) (bool, error)
 	Write(ctx context.Context, report Report) error
 }
 
 type collector struct {
-	inventory  inventorySource
-	charges    chargeSource
-	writer     reportWriter
-	archiveDir string
-	pid        string
-	location   *time.Location
+	inventory   inventorySource
+	charges     chargeSource
+	writer      reportWriter
+	archiveDir  string
+	pid         string
+	location    *time.Location
+	calendarReports bool
 }
 
 func NewCollector(inventory inventorySource, charges chargeSource, writer reportWriter, archiveDir, pid string, location *time.Location) Collector {
 	return &collector{inventory: inventory, charges: charges, writer: writer, archiveDir: archiveDir, pid: pid, location: location}
+}
+
+func NewCalendarCollector(inventory inventorySource, charges chargeSource, writer reportWriter, archiveDir, pid string, location *time.Location) Collector {
+	return &collector{
+		inventory: inventory, charges: charges, writer: writer, archiveDir: archiveDir,
+		pid: pid, location: location, calendarReports: true,
+	}
 }

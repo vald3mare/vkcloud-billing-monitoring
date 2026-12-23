@@ -6,6 +6,11 @@ import (
 	"time"
 )
 
+const (
+	CPUUsagePercent = "cpu-usage-percent"
+	RAMUsagePercent = "ram-usage-percent"
+)
+
 type Collector interface {
 	Run(ctx context.Context) error
 }

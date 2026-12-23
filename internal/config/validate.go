@@ -14,6 +14,9 @@ func (c *Config) validate() error {
 	if !c.Instances.Enabled && !c.Metrics.Enabled && !c.Billing.Enabled {
 		return fmt.Errorf("enable at least one job")
 	}
+	if err := c.Reports.validate(); err != nil {
+		return err
+	}
 	if c.Instances.Enabled {
 		if err := validateSchedule(c.Instances.Schedule); err != nil {
 			return fmt.Errorf("instances.schedule: %w", err)
@@ -59,6 +62,13 @@ func (c *Config) validate() error {
 	}
 	if c.Billing.Enabled {
 		return c.Billing.validate()
+	}
+	return nil
+}
+
+func (r *Reports) validate() error {
+	if r != nil && strings.TrimSpace(r.OutputDir) == "" {
+		return fmt.Errorf("reports.output_dir is required")
 	}
 	return nil
 }

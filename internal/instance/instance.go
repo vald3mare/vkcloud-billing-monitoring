@@ -20,6 +20,15 @@ type Server struct {
 	TaskState string
 }
 
+type InventoryVM struct {
+	ID        string
+	Name      string
+	Status    string
+	Zone      string
+	Flavor    string
+	Addresses []string
+}
+
 type Controller interface {
 	Run(ctx context.Context) error
 }

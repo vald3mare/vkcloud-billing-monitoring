@@ -50,11 +50,16 @@ type Billing struct {
 	OutputDir  string   `json:"output_dir"`
 }
 
+type Reports struct {
+	OutputDir string `json:"output_dir"`
+}
+
 type Config struct {
 	Calendar  Calendar  `json:"calendar"`
 	Instances Instances `json:"instances"`
 	Metrics   Metrics   `json:"metrics"`
 	Billing   Billing   `json:"billing"`
+	Reports   *Reports  `json:"reports,omitempty"`
 }
 
 func Load(path string) (Config, error) {
@@ -74,6 +79,9 @@ func LoadBilling(path string) (Config, error) {
 		return Config{}, err
 	}
 	if err := cfg.Billing.validate(); err != nil {
+		return Config{}, err
+	}
+	if err := cfg.Reports.validate(); err != nil {
 		return Config{}, err
 	}
 	return cfg, nil

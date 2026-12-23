@@ -75,3 +75,26 @@ func TestWriteReplacesReportsAndKeepsOneCSVRowPerVM(t *testing.T) {
 		t.Fatalf("incomplete monthly pair was accepted: %t, %v", found, err)
 	}
 }
+
+func TestMonthlyWriterKeepsOneWorkbook(t *testing.T) {
+	details, output := t.TempDir(), t.TempDir()
+	writer := NewMonthlyWriter(details, output)
+	for _, date := range []string{"2026-12-01", "2027-01-01"} {
+		report := billing.Report{Monthly: true, Period: billing.Period{DateFrom: date}}
+		if err := writer.Write(context.Background(), report); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for month, want := range map[string]bool{"2026-12": false, "2027-01": true} {
+		if found, err := writer.HasMonthly(month); err != nil || found != want {
+			t.Fatalf("got %t for %s, want %t: %v", found, month, want, err)
+		}
+	}
+	files, err := os.ReadDir(output)
+	if err != nil || len(files) != 1 || files[0].Name() != "billing-monthly.xlsm" {
+		t.Fatalf("unexpected report files: %v, %v", files, err)
+	}
+	if files, err := os.ReadDir(details); err != nil || len(files) != 4 {
+		t.Fatalf("expected JSON and CSV for both months: %v, %v", files, err)
+	}
+}
