@@ -58,7 +58,7 @@ func (c *Client) Charges(ctx context.Context, pid string, period billing.Period)
 		"timezone":  {period.Timezone},
 	}
 	address := c.billingURL + "/projects/" + url.PathEscape(pid) + "/reports/lite-granular?" + params.Encode()
-	response, err := c.requestWithHeader(ctx, header, token, http.MethodGet, address, nil)
+	response, err := c.getBillingReport(ctx, header, token, address)
 	if err != nil {
 		return nil, err
 	}

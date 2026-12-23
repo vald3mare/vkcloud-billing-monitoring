@@ -1,6 +1,7 @@
 package billing
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"math/big"
@@ -24,8 +25,16 @@ func (d Decimal) MarshalJSON() ([]byte, error) {
 
 func (d *Decimal) UnmarshalJSON(data []byte) error {
 	var value string
-	if err := json.Unmarshal(data, &value); err != nil {
-		return err
+	if data = bytes.TrimSpace(data); len(data) > 0 && data[0] == '"' {
+		if err := json.Unmarshal(data, &value); err != nil {
+			return err
+		}
+	} else {
+		var number json.Number
+		if err := json.Unmarshal(data, &number); err != nil {
+			return err
+		}
+		value = number.String()
 	}
 	parts := decimalPattern.FindStringSubmatch(value)
 	if parts == nil {

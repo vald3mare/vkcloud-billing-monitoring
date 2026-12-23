@@ -18,7 +18,8 @@ func TestBillingAPI(t *testing.T) {
 		status                        int
 	}{
 		{"empty report", `{"items":[]}`, "", "", 200},
-		{"exact values", `{"items":[{"pid":"mcs123","usage_day":"2026-12-01","resource_id":"vm","resource_type":"compute","parameter_code":"cpu","resource_unit":"hour","resource_price":"0.0010","money":"9007199254740993.00000000001","bonus":"0.1200","value":"1e-8","labels":{"name":"vm"}}]}`, "", "", 200},
+		{"exact string values", `{"items":[{"pid":"mcs123","usage_day":"2026-12-01","resource_id":"vm","resource_type":"compute","parameter_code":"cpu","resource_unit":"hour","resource_price":"0.0010","money":"9007199254740993.00000000001","bonus":"0.1200","value":"1e-8","labels":{"name":"vm"}}]}`, "", "", 200},
+		{"exact numeric values", `{"items":[{"pid":"mcs123","usage_day":"2026-12-01","resource_id":"vm","resource_type":"compute","parameter_code":"cpu","resource_unit":"hour","resource_price":0.0010,"money":9007199254740993.00000000001,"bonus":0.1200,"value":1e-8,"labels":{"name":"vm"}}]}`, "", "", 200},
 		{"bearer", `{"items":[]}`, "billing-only", "", 200},
 		{"forbidden", `{"error":"forbidden"}`, "", "HTTP 403", 403},
 		{"upstream error", `{"error":"internal"}`, "", "HTTP 500", 500},
@@ -60,7 +61,7 @@ func TestBillingAPI(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if tc.name == "exact values" {
+			if tc.name == "exact string values" || tc.name == "exact numeric values" {
 				if len(charges) != 1 {
 					t.Fatalf("wrong charges: %+v", charges)
 				}

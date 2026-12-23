@@ -62,15 +62,23 @@ func TestDecimalJSON(t *testing.T) {
 	var value Decimal
 	for input, want := range map[string]Decimal{
 		`"1.0000000000000000000001"`: "1.0000000000000000000001",
+		`1.0000000000000000000001`:   "1.0000000000000000000001",
 		`"1.2300e-2"`:                "0.012300",
+		`1.2300e-2`:                  "0.012300",
 		`"-12.50"`:                   "-12.50",
+		`-12.50`:                     "-12.50",
 		`"010"`:                      "10",
+		`9007199254740993`:           "9007199254740993",
 	} {
 		if err := json.Unmarshal([]byte(input), &value); err != nil || value != want {
 			t.Errorf("%s decoded as %q, want %q: %v", input, value, want, err)
 		}
+		encoded, err := json.Marshal(value)
+		if err != nil || string(encoded) != `"`+string(want)+`"` {
+			t.Errorf("%s encoded as %s, want JSON string %q: %v", input, encoded, want, err)
+		}
 	}
-	for _, invalid := range []string{`"NaN"`, `"1/3"`, `0.1`, `"1e9999"`} {
+	for _, invalid := range []string{`"NaN"`, `"1/3"`, `"1e9999"`, `1e9999`, `null`, `true`, `{}`, `[]`} {
 		if err := json.Unmarshal([]byte(invalid), &value); err == nil {
 			t.Errorf("accepted invalid decimal %s", invalid)
 		}
