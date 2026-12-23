@@ -3,12 +3,16 @@ package monitoring
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
+
+	"cloud-manager/internal/monitoring/statistics"
 )
 
 func (c *collector) Run(ctx context.Context) error {
 	end := time.Now().UTC().Truncate(c.step)
 	start := end.Add(-c.lookback)
+	expectedSamples := int64(c.lookback/c.step) + 1
 	report := Report{Start: start, End: end, Step: c.step.String(), Results: make([]Result, 0, len(c.queries))}
 	for _, query := range c.queries {
 		series, err := c.source.QueryRange(ctx, RangeQuery{Query: query, Start: start, End: end, Step: c.step})
@@ -18,7 +22,7 @@ func (c *collector) Run(ctx context.Context) error {
 		if len(series) == 0 {
 			c.logger.Warn("no metrics returned", "query", query.Name)
 		}
-		report.Results = append(report.Results, Result{Query: query, Series: series})
+		report.Results = append(report.Results, Result{Query: query, Series: summarize(series, expectedSamples)})
 	}
 	path, err := c.writer.Write(ctx, report)
 	if err != nil {
@@ -26,4 +30,16 @@ func (c *collector) Run(ctx context.Context) error {
 	}
 	c.logger.Info("metrics exported", "path", path, "queries", len(report.Results))
 	return nil
+}
+
+func summarize(series []Series, expectedSamples int64) []Series {
+	results := slices.Clone(series)
+	for i := range results {
+		values := make([]string, len(results[i].Values))
+		for j, sample := range results[i].Values {
+			values[j] = sample.Value
+		}
+		results[i].Summary = Summary(statistics.Calculate(values, expectedSamples))
+	}
+	return results
 }

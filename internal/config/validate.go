@@ -8,9 +8,10 @@ import (
 )
 
 var uuid = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+var billingPID = regexp.MustCompile(`^mcs[0-9A-Za-z]+$`)
 
 func (c *Config) validate() error {
-	if !c.Instances.Enabled && !c.Metrics.Enabled {
+	if !c.Instances.Enabled && !c.Metrics.Enabled && !c.Billing.Enabled {
 		return fmt.Errorf("enable at least one job")
 	}
 	if c.Instances.Enabled {
@@ -55,6 +56,22 @@ func (c *Config) validate() error {
 				c.Metrics.Queries[i].Namespace = "default"
 			}
 		}
+	}
+	if c.Billing.Enabled {
+		return c.Billing.validate()
+	}
+	return nil
+}
+
+func (b Billing) validate() error {
+	if !billingPID.MatchString(b.ProjectPID) {
+		return fmt.Errorf("billing.project_pid must be a VK Cloud project PID starting with mcs")
+	}
+	if strings.TrimSpace(b.OutputDir) == "" {
+		return fmt.Errorf("billing.output_dir is required")
+	}
+	if err := validateSchedule(b.Schedule); err != nil {
+		return fmt.Errorf("billing.schedule: %w", err)
 	}
 	return nil
 }

@@ -7,15 +7,27 @@ import (
 
 type Calendar interface {
 	IsWorkday(now time.Time) bool
+	IsWorkingTime(now time.Time) bool
+}
+
+type WorkHours struct {
+	Start string `json:"start"`
+	End   string `json:"end"`
+}
+
+type workInterval struct {
+	start int
+	end   int
 }
 
 type calendar struct {
 	location *time.Location
 	holidays map[string]struct{}
 	workdays map[string]struct{}
+	hours    *workInterval
 }
 
-func NewCalendar(timezone string, holidays, workdays []string) (Calendar, error) {
+func NewCalendar(timezone string, holidays, workdays []string, hours *WorkHours) (Calendar, error) {
 	location, err := time.LoadLocation(timezone)
 	if err != nil {
 		return nil, fmt.Errorf("load timezone: %w", err)
@@ -33,5 +45,9 @@ func NewCalendar(timezone string, holidays, workdays []string) (Calendar, error)
 			return nil, fmt.Errorf("date %s is both a holiday and a workday", date)
 		}
 	}
-	return &calendar{location: location, holidays: closed, workdays: opened}, nil
+	interval, err := parseWorkHours(hours)
+	if err != nil {
+		return nil, fmt.Errorf("calendar.work_hours: %w", err)
+	}
+	return &calendar{location: location, holidays: closed, workdays: opened, hours: interval}, nil
 }

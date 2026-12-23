@@ -34,14 +34,23 @@ func run(logger *slog.Logger) error {
 	once := flag.Bool("once", false, "run enabled jobs once and exit")
 	dryRun := flag.Bool("dry-run", false, "force dry run for VM management")
 	check := flag.Bool("check-config", false, "validate configuration and calendar without contacting the cloud")
+	var billingMonth *string
+	flag.Func("billing-month", "generate only the billing report for YYYY-MM", func(value string) error {
+		billingMonth = &value
+		return nil
+	})
 	flag.Parse()
+
+	if billingMonth != nil {
+		return runBillingMonth(logger, *path, *billingMonth, *check)
+	}
 
 	cfg, err := config.Load(*path)
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
 	}
 
-	cal, err := calendar.NewCalendar(cfg.Calendar.Timezone, cfg.Calendar.Holidays, cfg.Calendar.Workdays)
+	cal, err := calendar.NewCalendar(cfg.Calendar.Timezone, cfg.Calendar.Holidays, cfg.Calendar.Workdays, cfg.Calendar.WorkHours)
 	if err != nil {
 		return err
 	}
@@ -76,6 +85,23 @@ func run(logger *slog.Logger) error {
 			Name:     "metrics",
 			Interval: cfg.Metrics.Schedule.Interval.Value(),
 			Timeout:  cfg.Metrics.Schedule.Timeout.Value(),
+			Job:      collector,
+		})
+	}
+
+	if cfg.Billing.Enabled {
+		location, err := time.LoadLocation(cfg.Calendar.Timezone)
+		if err != nil {
+			return err
+		}
+		collector, err := newBillingCollector(cfg, cloud, location)
+		if err != nil {
+			return err
+		}
+		jobs = append(jobs, scheduler.Registration{
+			Name:     "billing",
+			Interval: cfg.Billing.Schedule.Interval.Value(),
+			Timeout:  cfg.Billing.Schedule.Timeout.Value(),
 			Job:      collector,
 		})
 	}

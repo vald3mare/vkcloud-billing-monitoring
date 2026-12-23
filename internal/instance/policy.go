@@ -8,14 +8,14 @@ const (
 	stop     action = "stop"
 )
 
-func decide(server Server, workday bool) action {
+func decide(server Server, workingTime bool) action {
 	if server.TaskState != "" {
 		return noAction
 	}
 	switch {
-	case workday && server.Status == StatusShutoff:
+	case workingTime && server.Status == StatusShutoff:
 		return start
-	case !workday && server.Status == StatusActive:
+	case !workingTime && server.Status == StatusActive:
 		return stop
 	default:
 		return noAction

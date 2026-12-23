@@ -8,20 +8,20 @@ import (
 )
 
 func (c *controller) Run(ctx context.Context) error {
-	workday := c.calendar.IsWorkday(time.Now())
+	workingTime := c.calendar.IsWorkingTime(time.Now())
 	var failures []error
 	for _, id := range c.ids {
 		if err := ctx.Err(); err != nil {
 			return errors.Join(append(failures, err)...)
 		}
-		if err := c.reconcile(ctx, id, workday); err != nil {
+		if err := c.reconcile(ctx, id, workingTime); err != nil {
 			failures = append(failures, fmt.Errorf("server %s: %w", id, err))
 		}
 	}
 	return errors.Join(failures...)
 }
 
-func (c *controller) reconcile(ctx context.Context, id string, workday bool) error {
+func (c *controller) reconcile(ctx context.Context, id string, workingTime bool) error {
 	server, err := c.provider.Get(ctx, id)
 	if err != nil {
 		return fmt.Errorf("get state: %w", err)
@@ -29,7 +29,7 @@ func (c *controller) reconcile(ctx context.Context, id string, workday bool) err
 	if server.ID != id {
 		return fmt.Errorf("unexpected server ID %q", server.ID)
 	}
-	operation := decide(server, workday)
+	operation := decide(server, workingTime)
 	if operation == noAction {
 		if server.Status != StatusActive && server.Status != StatusShutoff || server.TaskState != "" {
 			c.logger.Warn("server state not stable; skipping", "id", id, "status", server.Status, "task_state", server.TaskState)

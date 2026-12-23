@@ -2,7 +2,11 @@
   "calendar": {
     "timezone": "Europe/Moscow",
     "holidays": [],
-    "workdays": []
+    "workdays": [],
+    "work_hours": {
+      "start": "07:30",
+      "end": "18:30"
+    }
   },
   "instances": {
     "enabled": true,
@@ -10,6 +14,12 @@
     "management_id": "00000000-0000-0000-0000-000000000001",
     "server_ids": ["00000000-0000-0000-0000-000000000002"],
     "schedule": { "interval": "5m", "timeout": "2m" }
+  },
+  "billing": {
+    "enabled": false,
+    "project_pid": "",
+    "schedule": { "interval": "24h", "timeout": "5m" },
+    "output_dir": "reports/billing"
   },
   "metrics": {
     "enabled": false,
@@ -21,7 +31,7 @@
     "queries": [
       {
         "name": "cpu-user",
-        "namespace": "default",
+        "namespace": "mcs/vm",
         "expression": "cpu_usage_user{vm_uuid=\"00000000-0000-0000-0000-000000000002\"}"
       }
     ]

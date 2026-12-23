@@ -7,6 +7,7 @@ import (
 	"os"
 	"time"
 
+	"cloud-manager/internal/calendar"
 	"cloud-manager/internal/monitoring"
 )
 
@@ -18,9 +19,10 @@ type Schedule struct {
 }
 
 type Calendar struct {
-	Timezone string   `json:"timezone"`
-	Holidays []string `json:"holidays"`
-	Workdays []string `json:"workdays"`
+	Timezone  string              `json:"timezone"`
+	Holidays  []string            `json:"holidays"`
+	Workdays  []string            `json:"workdays"`
+	WorkHours *calendar.WorkHours `json:"work_hours,omitempty"`
 }
 
 type Instances struct {
@@ -41,13 +43,43 @@ type Metrics struct {
 	Queries   []monitoring.Query `json:"queries"`
 }
 
+type Billing struct {
+	Enabled    bool     `json:"enabled"`
+	ProjectPID string   `json:"project_pid"`
+	Schedule   Schedule `json:"schedule"`
+	OutputDir  string   `json:"output_dir"`
+}
+
 type Config struct {
 	Calendar  Calendar  `json:"calendar"`
 	Instances Instances `json:"instances"`
 	Metrics   Metrics   `json:"metrics"`
+	Billing   Billing   `json:"billing"`
 }
 
 func Load(path string) (Config, error) {
+	cfg, err := load(path)
+	if err != nil {
+		return Config{}, err
+	}
+	if err := cfg.validate(); err != nil {
+		return Config{}, err
+	}
+	return cfg, nil
+}
+
+func LoadBilling(path string) (Config, error) {
+	cfg, err := load(path)
+	if err != nil {
+		return Config{}, err
+	}
+	if err := cfg.Billing.validate(); err != nil {
+		return Config{}, err
+	}
+	return cfg, nil
+}
+
+func load(path string) (Config, error) {
 	file, err := os.Open(path)
 	if err != nil {
 		return Config{}, err
@@ -71,6 +103,10 @@ func Load(path string) (Config, error) {
 			Step:      Duration(time.Minute),
 			OutputDir: "reports",
 		},
+		Billing: Billing{
+			Schedule:  Schedule{Interval: Duration(24 * time.Hour), Timeout: Duration(5 * time.Minute)},
+			OutputDir: "reports/billing",
+		},
 	}
 	decoder := json.NewDecoder(file)
 	decoder.DisallowUnknownFields()
@@ -80,9 +116,6 @@ func Load(path string) (Config, error) {
 	var extra any
 	if err := decoder.Decode(&extra); err != io.EOF {
 		return Config{}, fmt.Errorf("config must contain exactly one JSON object")
-	}
-	if err := cfg.validate(); err != nil {
-		return Config{}, err
 	}
 	return cfg, nil
 }

@@ -1,9 +1,11 @@
 package reporting
 
+import "cloud-manager/internal/reporting"
+
 type Writer struct {
-	directory string
+	files *reporting.Writer
 }
 
 func NewWriter(directory string) *Writer {
-	return &Writer{directory: directory}
+	return &Writer{files: reporting.NewWriter(directory)}
 }

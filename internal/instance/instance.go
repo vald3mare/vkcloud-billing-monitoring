@@ -30,19 +30,19 @@ type serverProvider interface {
 	Stop(ctx context.Context, id string) error
 }
 
-type workdayCalendar interface {
-	IsWorkday(now time.Time) bool
+type workingTimeCalendar interface {
+	IsWorkingTime(now time.Time) bool
 }
 
 type controller struct {
 	provider serverProvider
-	calendar workdayCalendar
+	calendar workingTimeCalendar
 	ids      []string
 	dryRun   bool
 	logger   *slog.Logger
 }
 
-func NewController(provider serverProvider, calendar workdayCalendar, ids []string, dryRun bool, logger *slog.Logger) Controller {
+func NewController(provider serverProvider, calendar workingTimeCalendar, ids []string, dryRun bool, logger *slog.Logger) Controller {
 	return &controller{
 		provider: provider,
 		calendar: calendar,

@@ -4,6 +4,9 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
+
+	"cloud-manager/internal/calendar"
 )
 
 func TestProtectedServerAndDefaultDryRun(t *testing.T) {
@@ -26,6 +29,44 @@ func TestProtectedServerAndDefaultDryRun(t *testing.T) {
 			}
 			if tc.valid && !cfg.Instances.DryRun {
 				t.Fatal("dry-run must default to true")
+			}
+		})
+	}
+}
+
+func TestCalendarConfigurationCompatibility(t *testing.T) {
+	for _, tc := range []struct {
+		name, workHours string
+		configured      bool
+	}{
+		{"deployed configuration", "", false},
+		{"with working hours", `,"work_hours":{"start":"07:30","end":"18:30"}`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			payload := `{"calendar":{"timezone":"Europe/Moscow","holidays":[],"workdays":[]` + tc.workHours +
+				`},"metrics":{"enabled":true,"endpoint":"https://cloud.example/v2","queries":[{"name":"cpu","expression":"cpu_usage_user"}]}}`
+			path := filepath.Join(t.TempDir(), "config.json")
+			if err := os.WriteFile(path, []byte(payload), 0600); err != nil {
+				t.Fatal(err)
+			}
+
+			cfg, err := Load(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if (cfg.Calendar.WorkHours != nil) != tc.configured {
+				t.Fatalf("unexpected work hours: %+v", cfg.Calendar.WorkHours)
+			}
+			if got := cfg.Metrics.Queries[0].Namespace; got != "default" {
+				t.Fatalf("default namespace = %q, want default", got)
+			}
+			cal, err := calendar.NewCalendar(cfg.Calendar.Timezone, cfg.Calendar.Holidays, cfg.Calendar.Workdays, cfg.Calendar.WorkHours)
+			if err != nil {
+				t.Fatal(err)
+			}
+			start := time.Date(2026, 12, 22, 4, 30, 0, 0, time.UTC)
+			if !cal.IsWorkingTime(start) || cal.IsWorkingTime(start.Add(-time.Minute)) == tc.configured {
+				t.Fatal("unexpected working time around 07:30")
 			}
 		})
 	}

@@ -12,6 +12,8 @@ type session struct {
 	token      string
 	expires    time.Time
 	computeURL string
+	volumeURL  string
+	networkURL string
 }
 
 type catalogEndpoint struct {
@@ -87,17 +89,29 @@ func (c *Client) authenticate(ctx context.Context) (session, error) {
 	}
 	computeURL := c.cred.ComputeURL
 	if computeURL == "" {
-		computeURL = findCompute(data.Token.Catalog, c.cred.Region)
+		computeURL = findEndpoint(data.Token.Catalog, c.cred.Region, "compute")
 	}
-	computeURL = strings.ReplaceAll(computeURL, "%(tenant_id)s", c.cred.ProjectID)
-	computeURL = strings.ReplaceAll(computeURL, "%(project_id)s", c.cred.ProjectID)
-	return session{token: token, expires: data.Token.Expires, computeURL: computeURL}, nil
+	volumeURL := findEndpoint(data.Token.Catalog, c.cred.Region, "volumev3")
+	if volumeURL == "" {
+		volumeURL = findEndpoint(data.Token.Catalog, c.cred.Region, "block-storage")
+	}
+	return session{
+		token: token, expires: data.Token.Expires,
+		computeURL: projectEndpoint(computeURL, c.cred.ProjectID),
+		volumeURL:  projectEndpoint(volumeURL, c.cred.ProjectID),
+		networkURL: findEndpoint(data.Token.Catalog, c.cred.Region, "network"),
+	}, nil
 }
 
-func findCompute(services []catalogService, region string) string {
+func projectEndpoint(address, projectID string) string {
+	address = strings.ReplaceAll(address, "%(tenant_id)s", projectID)
+	return strings.ReplaceAll(address, "%(project_id)s", projectID)
+}
+
+func findEndpoint(services []catalogService, region, serviceType string) string {
 	var matches []string
 	for _, service := range services {
-		if service.Type != "compute" {
+		if service.Type != serviceType {
 			continue
 		}
 		for _, ep := range service.Endpoints {

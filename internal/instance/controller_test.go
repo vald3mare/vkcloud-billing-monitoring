@@ -12,7 +12,7 @@ import (
 
 type fakeCalendar bool
 
-func (c fakeCalendar) IsWorkday(time.Time) bool { return bool(c) }
+func (c fakeCalendar) IsWorkingTime(time.Time) bool { return bool(c) }
 
 type fakeProvider struct {
 	states  map[string]Server
@@ -37,12 +37,12 @@ func (f *fakeProvider) Stop(_ context.Context, id string) error {
 
 func TestController(t *testing.T) {
 	for _, tc := range []struct {
-		name         string
-		workday, dry bool
-		expected     []string
+		name             string
+		workingTime, dry bool
+		expected         []string
 	}{
-		{"workday", true, false, []string{"start:off"}},
-		{"weekend", false, false, []string{"stop:on"}},
+		{"during working time", true, false, []string{"start:off"}},
+		{"outside working time", false, false, []string{"stop:on"}},
 		{"dry-run", false, true, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -51,7 +51,7 @@ func TestController(t *testing.T) {
 				"busy": {ID: "busy", Status: StatusActive, TaskState: "powering-off"}, "error": {ID: "error", Status: "ERROR"},
 				"protected": {ID: "protected", Status: StatusActive},
 			}}
-			c := NewController(provider, fakeCalendar(tc.workday), []string{"off", "missing", "on", "busy", "error"}, tc.dry, slog.New(slog.NewTextHandler(io.Discard, nil)))
+			c := NewController(provider, fakeCalendar(tc.workingTime), []string{"off", "missing", "on", "busy", "error"}, tc.dry, slog.New(slog.NewTextHandler(io.Discard, nil)))
 			if err := c.Run(context.Background()); err == nil {
 				t.Fatal("expected error for missing server")
 			}

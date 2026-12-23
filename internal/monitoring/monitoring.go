@@ -29,8 +29,19 @@ type Sample struct {
 }
 
 type Series struct {
-	Labels map[string]string `json:"labels"`
-	Values []Sample          `json:"values"`
+	Labels  map[string]string `json:"labels"`
+	Values  []Sample          `json:"values"`
+	Summary Summary           `json:"summary"`
+}
+
+type Summary struct {
+	Min             *float64 `json:"min"`
+	Max             *float64 `json:"max"`
+	Avg             *float64 `json:"avg"`
+	Median          *float64 `json:"median"`
+	P95             *float64 `json:"p95"`
+	Samples         int      `json:"samples"`
+	CoveragePercent float64  `json:"coverage_percent"`
 }
 
 type Result struct {

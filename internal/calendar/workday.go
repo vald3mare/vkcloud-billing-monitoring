@@ -8,7 +8,10 @@ import (
 const dateLayout = "2006-01-02"
 
 func (c *calendar) IsWorkday(now time.Time) bool {
-	local := now.In(c.location)
+	return c.isWorkday(now.In(c.location))
+}
+
+func (c *calendar) isWorkday(local time.Time) bool {
 	date := local.Format(dateLayout)
 	if _, ok := c.workdays[date]; ok {
 		return true

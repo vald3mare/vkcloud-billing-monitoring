@@ -21,6 +21,10 @@ func endpoint(raw string) (*url.URL, error) {
 }
 
 func (c *Client) request(ctx context.Context, token, method, address string, body any) (*http.Response, error) {
+	return c.requestWithHeader(ctx, "X-Auth-Token", token, method, address, body)
+}
+
+func (c *Client) requestWithHeader(ctx context.Context, header, token, method, address string, body any) (*http.Response, error) {
 	var input io.Reader
 	if body != nil {
 		data, err := json.Marshal(body)
@@ -38,7 +42,7 @@ func (c *Client) request(ctx context.Context, token, method, address string, bod
 		req.Header.Set("Content-Type", "application/json")
 	}
 	if token != "" {
-		req.Header.Set("X-Auth-Token", token)
+		req.Header.Set(header, token)
 	}
 	return c.http.Do(req)
 }
