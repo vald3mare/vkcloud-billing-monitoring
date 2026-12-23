@@ -71,8 +71,11 @@ func (c *Client) ComputeInventory(ctx context.Context) ([]instance.InventoryVM, 
 		if found {
 			if vm.Shape.VCPUs > 0 && vm.Shape.RAMMiB > 0 {
 				vm.Shape.ID = known.ID
-				vm.Shape.SpecsKnown = vm.Shape.SpecsKnown || known.SpecsKnown
-				vm.Shape.Specialized = vm.Shape.Specialized || known.Specialized
+				if !vm.Shape.SpecsKnown {
+					vm.Shape.ExtraSpecs = known.ExtraSpecs
+					vm.Shape.SpecsKnown = known.SpecsKnown
+				}
+				vm.Shape.Specialized = vm.Shape.Specialization() != ""
 			} else {
 				vm.Shape = known
 			}
@@ -151,14 +154,14 @@ func (c *Client) enrichFlavor(ctx context.Context, s session, value novaFlavor) 
 }
 
 func (f novaFlavor) model() instance.Flavor {
-	name := strings.ToLower(f.Name)
 	swap, _ := strconv.Atoi(strings.Trim(string(f.Swap), `"`))
-	return instance.Flavor{
+	flavor := instance.Flavor{
 		ID: f.ID, Name: f.Name, VCPUs: f.VCPUs, RAMMiB: f.RAMMiB,
 		DiskGiB: f.DiskGiB, EphemeralGiB: max(f.Ephemeral, f.InlineEphemeral), SwapMiB: swap,
-		SpecsKnown:  f.ExtraSpecs != nil,
-		Specialized: len(f.ExtraSpecs) != 0 || strings.Contains(name, "gpu") || strings.Contains(name, "baremetal"),
+		SpecsKnown: f.ExtraSpecs != nil, ExtraSpecs: f.ExtraSpecs,
 	}
+	flavor.Specialized = flavor.Specialization() != ""
+	return flavor
 }
 
 func (c *Client) readCompute(ctx context.Context, token, address, version string, result any) error {

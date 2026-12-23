@@ -150,8 +150,10 @@ func trackInventory(allocations map[string]Allocation, snapshot monitoring.Repor
 			allocation.From = at
 		} else if !SameAllocation(allocation.Shape, vm.Shape) {
 			allocation.Changed = true
+		} else if allocation.Shape.ExtraSpecs == nil && vm.Shape.ExtraSpecs != nil {
+			allocation.Shape = vm.Shape
 		}
-		allocation.Protected = allocation.Protected || vm.Protected || vm.Shape.Specialized
+		allocation.Protected = allocation.Protected || vm.Protected
 		if at.After(allocation.Through) {
 			allocation.Through = at
 		}
@@ -161,7 +163,8 @@ func trackInventory(allocations map[string]Allocation, snapshot monitoring.Repor
 
 func SameAllocation(a, b instance.Flavor) bool {
 	return a.ID == b.ID && a.Name == b.Name && a.VCPUs == b.VCPUs && a.RAMMiB == b.RAMMiB &&
-		a.DiskGiB == b.DiskGiB && a.EphemeralGiB == b.EphemeralGiB && a.SwapMiB == b.SwapMiB
+		a.DiskGiB == b.DiskGiB && a.EphemeralGiB == b.EphemeralGiB && a.SwapMiB == b.SwapMiB &&
+		(a.ExtraSpecs == nil || b.ExtraSpecs == nil || a.SameExtraSpecs(b))
 }
 func readSnapshot(path string) (monitoring.Report, error) {
 	file, err := os.Open(path)

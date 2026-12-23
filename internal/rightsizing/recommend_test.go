@@ -15,7 +15,7 @@ func TestRecommendedFlavorIncludesHeadroomAndPeak(t *testing.T) {
 		{ID: "below-ram", VCPUs: 5, RAMMiB: 6144, DiskGiB: 40, SpecsKnown: true},
 		{ID: "unknown", VCPUs: 5, RAMMiB: 7168, DiskGiB: 40},
 		{ID: "smaller-disk", VCPUs: 5, RAMMiB: 7168, DiskGiB: 39, SpecsKnown: true},
-		{ID: "gpu", VCPUs: 5, RAMMiB: 7168, DiskGiB: 40, SpecsKnown: true, Specialized: true},
+		{ID: "gpu", Name: "gpu-small", VCPUs: 5, RAMMiB: 7168, DiskGiB: 40, SpecsKnown: true},
 		{ID: "target", VCPUs: 5, RAMMiB: 8192, DiskGiB: 40, SpecsKnown: true},
 		{ID: "cpu-only", VCPUs: 5, RAMMiB: 16384, DiskGiB: 40, SpecsKnown: true},
 	}
@@ -44,7 +44,7 @@ func TestRecommendationGuards(t *testing.T) {
 		{"missing from Nova", func(in *Input) { in.Present = false }, ManualReview},
 		{"management", func(in *Input) { in.Managed = true }, ManualReview},
 		{"critical", func(in *Input) { in.VM.Protected = true }, ManualReview},
-		{"specialized", func(in *Input) { in.VM.Shape.Specialized = true }, ManualReview},
+		{"specialized", func(in *Input) { in.VM.Shape.ExtraSpecs = map[string]string{"resources:VGPU": "1"} }, ManualReview},
 		{"configuration changed", func(in *Input) { in.AllocationChanged = true }, ManualReview},
 		{"no allocation data", func(in *Input) { in.VM.Shape.VCPUs = 0 }, InsufficientData},
 		{"unconfirmed configuration", func(in *Input) { in.AllocationKnown = false }, InsufficientData},
@@ -60,6 +60,34 @@ func TestRecommendationGuards(t *testing.T) {
 				t.Fatalf("unexpected advice: %+v", advice)
 			}
 		})
+	}
+}
+
+func TestRecommendWithExtraSpecs(t *testing.T) {
+	input := rightsizingInput()
+	input.VM.Shape.ExtraSpecs = map[string]string{
+		"hw:cpu_policy": "shared", "aggregate_instance_extra_specs:pool": "general",
+	}
+	flavors := []instance.Flavor{
+		{ID: "different-pool", VCPUs: 5, RAMMiB: 7168, DiskGiB: 40, SpecsKnown: true, ExtraSpecs: map[string]string{
+			"aggregate_instance_extra_specs:pool": "other",
+		}},
+		{ID: "same-pool", VCPUs: 5, RAMMiB: 8192, DiskGiB: 40, SpecsKnown: true, ExtraSpecs: map[string]string{
+			"aggregate_instance_extra_specs:pool": "general",
+		}},
+	}
+	advice := DefaultPolicy().Recommend(input, flavors)
+	if advice.Status != Downsize || advice.Recommended == nil || advice.Recommended.ID != "same-pool" {
+		t.Fatalf("unexpected advice: %+v", advice)
+	}
+	advice = DefaultPolicy().Recommend(input, flavors[:1])
+	if advice.Status != Keep || advice.Recommended != nil {
+		t.Fatalf("recommended a flavor from a different pool: %+v", advice)
+	}
+	input.VM.Shape.ExtraSpecs["pci_passthrough:alias"] = "gpu:1"
+	advice = DefaultPolicy().Recommend(input, flavors)
+	if advice.Status != ManualReview || advice.Reason != "Специализированный flavor (pci_passthrough:alias)" {
+		t.Fatalf("unexpected GPU advice: %+v", advice)
 	}
 }
 

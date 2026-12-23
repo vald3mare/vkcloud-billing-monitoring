@@ -52,3 +52,28 @@ func TestAllocationUsesInventoryObservationTime(t *testing.T) {
 		t.Fatalf("allocation history: existing %+v, new %+v", existing, created)
 	}
 }
+
+func TestAllocationDiscardsLegacySpecializedFlagAndDetectsNewSpecChanges(t *testing.T) {
+	start := time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC)
+	end := start.AddDate(0, 0, 7)
+	vm := instance.InventoryVM{ID: "existing", Shape: instance.Flavor{
+		ID: "general", VCPUs: 4, RAMMiB: 8192, SpecsKnown: true, Specialized: true,
+	}}
+	allocations := make(map[string]Allocation)
+	trackInventory(allocations, monitoring.Report{InventoryAt: &start, Inventory: []instance.InventoryVM{vm}}, end)
+	if allocations[vm.ID].Protected {
+		t.Fatal("legacy specialized flag marked the VM as protected")
+	}
+	observed := start.Add(time.Hour)
+	vm.Shape.ExtraSpecs = map[string]string{}
+	trackInventory(allocations, monitoring.Report{InventoryAt: &observed, Inventory: []instance.InventoryVM{vm}}, end)
+	if allocation := allocations[vm.ID]; allocation.Changed || allocation.Shape.ExtraSpecs == nil {
+		t.Fatalf("new flavor details were not recorded: %+v", allocation)
+	}
+	observed = observed.Add(time.Hour)
+	vm.Shape.ExtraSpecs = map[string]string{"resources:VGPU": "1"}
+	trackInventory(allocations, monitoring.Report{InventoryAt: &observed, Inventory: []instance.InventoryVM{vm}}, end)
+	if !allocations[vm.ID].Changed {
+		t.Fatal("change to extra specs was missed")
+	}
+}

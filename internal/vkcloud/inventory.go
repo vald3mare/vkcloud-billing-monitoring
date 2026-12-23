@@ -98,8 +98,9 @@ func (s inventoryServer) vm() instance.InventoryVM {
 		}
 	}
 	slices.Sort(addresses)
-	shape := s.Flavor.novaFlavor.model()
-	shape.Name = cmp.Or(s.Flavor.OriginalName, shape.Name)
+	flavor := s.Flavor.novaFlavor
+	flavor.Name = cmp.Or(s.Flavor.OriginalName, flavor.Name)
+	shape := flavor.model()
 	protected := strings.EqualFold(s.Metadata["critical"], "true") ||
 		strings.EqualFold(s.Metadata["rightsizing"], "protected") ||
 		strings.EqualFold(s.Metadata["role"], "management")

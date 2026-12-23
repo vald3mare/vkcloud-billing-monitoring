@@ -12,13 +12,14 @@ import (
 
 func (p Policy) Recommend(in Input, flavors []instance.Flavor) Advice {
 	current := in.VM.Shape
+	specialization := current.Specialization()
 	switch {
 	case !in.Present:
 		return Advice{Status: ManualReview, Reason: "ВМ отсутствует в Nova"}
 	case in.Managed || in.VM.Protected:
 		return Advice{Status: ManualReview, Reason: "Управляющая или защищённая ВМ"}
-	case current.Specialized:
-		return Advice{Status: ManualReview, Reason: "Специализированный flavor или дополнительные параметры ресурсов"}
+	case specialization != "":
+		return Advice{Status: ManualReview, Reason: "Специализированный flavor (" + specialization + ")"}
 	case in.AllocationChanged || strings.Contains(in.VM.Status, "RESIZE"):
 		return Advice{Status: ManualReview, Reason: "Конфигурация ВМ менялась или меняется сейчас"}
 	case current.VCPUs <= 0 || current.RAMMiB <= 0:
@@ -77,7 +78,7 @@ func sufficient(summary monitoring.Summary, coverage float64) bool {
 }
 
 func compatible(current, flavor instance.Flavor) bool {
-	return flavor.ID != "" && flavor.SpecsKnown && !flavor.Specialized &&
+	return flavor.ID != "" && flavor.SpecsKnown && flavor.Specialization() == "" && current.SameExtraSpecs(flavor) &&
 		flavor.DiskGiB >= current.DiskGiB && flavor.EphemeralGiB >= current.EphemeralGiB &&
 		flavor.SwapMiB >= current.SwapMiB
 }

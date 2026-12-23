@@ -15,7 +15,7 @@ func TestComputeInventoryUsesInlineFlavorAndPaginatedCatalog(t *testing.T) {
 			if version != "compute 2.47" {
 				t.Errorf("server microversion = %q", version)
 			}
-			fmt.Fprint(w, `{"servers":[{"id":"vm","name":"worker","status":"ACTIVE","OS-EXT-AZ:availability_zone":"zone-a","metadata":{"critical":"true"},"flavor":{"original_name":"a","vcpus":8,"ram":16384,"disk":40,"ephemeral":4,"swap":0,"extra_specs":{}}}]}`)
+			fmt.Fprint(w, `{"servers":[{"id":"vm","name":"worker","status":"ACTIVE","OS-EXT-AZ:availability_zone":"zone-a","metadata":{"critical":"true"},"flavor":{"original_name":"a","vcpus":8,"ram":16384,"disk":40,"ephemeral":4,"swap":0,"extra_specs":{"hw:cpu_policy":"shared"}}}]}`)
 		case "/nova/flavors/detail":
 			if version != "compute 2.61" {
 				t.Errorf("catalog microversion = %q", version)
@@ -24,7 +24,7 @@ func TestComputeInventoryUsesInlineFlavorAndPaginatedCatalog(t *testing.T) {
 				fmt.Fprint(w, `{"flavors":[{"id":"b-id","name":"b","vcpus":4,"ram":8192,"disk":40,"OS-FLV-EXT-DATA:ephemeral":4,"extra_specs":{}},{"id":"disabled","OS-FLV-DISABLED:disabled":true}]}`)
 				return
 			}
-			fmt.Fprint(w, `{"flavors":[{"id":"a-id","name":"a","vcpus":8,"ram":16384,"disk":40,"OS-FLV-EXT-DATA:ephemeral":4,"extra_specs":{}}],"flavors_links":[{"rel":"next","href":"?marker=a-id"}]}`)
+			fmt.Fprint(w, `{"flavors":[{"id":"a-id","name":"a","vcpus":8,"ram":16384,"disk":40,"OS-FLV-EXT-DATA:ephemeral":4,"extra_specs":{"hw:cpu_policy":"dedicated"}}],"flavors_links":[{"rel":"next","href":"?marker=a-id"}]}`)
 		default:
 			t.Errorf("unexpected request %s", r.URL)
 			http.NotFound(w, r)
@@ -36,7 +36,8 @@ func TestComputeInventoryUsesInlineFlavorAndPaginatedCatalog(t *testing.T) {
 	}
 	vm := vms[0]
 	if vm.Shape.ID != "a-id" || vm.Shape.VCPUs != 8 || vm.Shape.EphemeralGiB != 4 ||
-		vm.Zone != "zone-a" || !vm.Protected || !vm.Shape.SpecsKnown || flavors[1].VCPUs != 4 {
+		vm.Zone != "zone-a" || !vm.Protected || !vm.Shape.SpecsKnown || vm.Shape.Specialized ||
+		vm.Shape.ExtraSpecs["hw:cpu_policy"] != "shared" || !flavors[0].Specialized || flavors[1].VCPUs != 4 {
 		t.Fatalf("incorrect inline flavor or catalog: %+v, %+v", vm, flavors)
 	}
 }

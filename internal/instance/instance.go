@@ -36,6 +36,7 @@ type Flavor struct {
 	VCPUs, RAMMiB                  int
 	DiskGiB, EphemeralGiB, SwapMiB int
 	SpecsKnown, Specialized        bool
+	ExtraSpecs                     map[string]string `json:"extra_specs"`
 }
 
 type Controller interface {
