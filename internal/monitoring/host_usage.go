@@ -38,13 +38,9 @@ func (c *collector) collectHostUsage(ctx context.Context, report *Report, expect
 		uuids = append(uuids, id)
 	}
 	slices.Sort(uuids)
-	matcher := fmt.Sprintf("vm_uuid=~%q", strings.Join(uuids, "|"))
-	queries := hostUsageQueries(matcher)
-	if c.inventory != nil {
-		queries = append(queries,
-			Query{Name: RAMAvailablePercent, Namespace: "mcs/vm", Expression: fmt.Sprintf("avg by (vm_uuid) (mem_available_percent{%s})", matcher)},
-			Query{Name: SwapUsagePercent, Namespace: "mcs/vm", Expression: fmt.Sprintf("avg by (vm_uuid) (swap_used_percent{%s})", matcher)},
-		)
+	queries := HostUsageQueries(uuids)
+	if c.inventory == nil {
+		queries = queries[:2]
 	}
 	for _, query := range queries {
 		if configured[query.Name] {
@@ -73,7 +69,17 @@ func (c *collector) collectHostUsage(ctx context.Context, report *Report, expect
 	return nil
 }
 
-func hostUsageQueries(matcher string) []Query {
+func HostUsageQueries(uuids []string) []Query {
+	valid := make([]string, 0, len(uuids))
+	for _, id := range uuids {
+		if vmUUID.MatchString(id) {
+			valid = append(valid, id)
+		}
+	}
+	if len(valid) == 0 {
+		return nil
+	}
+	matcher := fmt.Sprintf("vm_uuid=~%q", strings.Join(valid, "|"))
 	return []Query{
 		{
 			Name: CPUUsagePercent, Namespace: "mcs/vm",
@@ -84,6 +90,14 @@ func hostUsageQueries(matcher string) []Query {
 		{
 			Name: RAMUsagePercent, Namespace: "mcs/vm",
 			Expression: fmt.Sprintf("avg by (vm_uuid) (mem_used_percent{%s})", matcher),
+		},
+		{
+			Name: RAMAvailablePercent, Namespace: "mcs/vm",
+			Expression: fmt.Sprintf("avg by (vm_uuid) (mem_available_percent{%s})", matcher),
+		},
+		{
+			Name: SwapUsagePercent, Namespace: "mcs/vm",
+			Expression: fmt.Sprintf("avg by (vm_uuid) (swap_used_percent{%s})", matcher),
 		},
 	}
 }

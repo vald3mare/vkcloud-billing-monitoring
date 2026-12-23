@@ -57,6 +57,38 @@ func TestClosedUsagePeriodsAtCalendarBoundary(t *testing.T) {
 	}
 }
 
+func TestPendingPeriodRevisitsOlderIncompleteReports(t *testing.T) {
+	root := t.TempDir()
+	now := time.Date(2027, 2, 1, 1, 0, 0, 0, time.UTC)
+	job := NewUsageJob(nil, nil, nil, root, "", time.UTC, nil, "")
+	dir := filepath.Join(root, "compute", "monthly")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range []struct {
+		name, status string
+		age          time.Duration
+	}{
+		{"vm-load-monthly-2026-10.json", "partial", time.Hour},
+		{"vm-load-monthly-2026-11.json", "complete", 72 * time.Hour},
+		{"vm-load-monthly-2026-11-partial.json", "partial", 96 * time.Hour},
+		{"vm-load-monthly-2026-12.json", "partial", 48 * time.Hour},
+	} {
+		path := filepath.Join(dir, file.name)
+		if err := os.WriteFile(path, []byte(`{"status":"`+file.status+`","vms":[]}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		at := now.Add(-file.age)
+		if err := os.Chtimes(path, at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pending, err := job.pendingPeriod(now, closedUsagePeriods(now))
+	if err != nil || pending == nil || pending.stem != "vm-load-monthly-2026-12" {
+		t.Fatalf("unexpected report queued for backfill: %+v, %v", pending, err)
+	}
+}
+
 func TestUsageArchivesDedupeAndReconcileCosts(t *testing.T) {
 	ctx := context.Background()
 	legacy, root := t.TempDir(), t.TempDir()
@@ -76,9 +108,9 @@ func TestUsageArchivesDedupeAndReconcileCosts(t *testing.T) {
 		report := monitoring.Report{Start: start, End: snapshot.end, Step: "24h", Results: []monitoring.Result{
 			{Query: monitoring.Query{Name: monitoring.CPUUsagePercent, Namespace: "mcs/vm", Expression: "100 - cpu_usage_idle{" + snapshot.selector + "}"},
 				Series: []monitoring.Series{{Labels: labels, Values: snapshot.points}}},
-			{Query: monitoring.Query{Name: monitoring.RAMUsagePercent, Namespace: "mcs/vm", Expression: "mem_used_percent{" + snapshot.selector + "}"},
+			{Query: monitoring.Query{Name: "memory", Namespace: "mcs/vm", Expression: "mem_used_percent{" + snapshot.selector + "}"},
 				Series: []monitoring.Series{{Labels: labels, Values: []monitoring.Sample{{Timestamp: first, Value: "55"}}}}},
-			{Query: monitoring.Query{Name: monitoring.CPUUsagePercent, Namespace: "mcs/vm", Expression: "cpu_usage_user"},
+			{Query: monitoring.Query{Name: "cpu-user", Namespace: "mcs/vm", Expression: "cpu_usage_user"},
 				Series: []monitoring.Series{{Labels: labels, Values: []monitoring.Sample{{Timestamp: third, Value: "95"}}}}},
 		}}
 		if _, err := NewArchiveWriter(snapshot.dir).Write(ctx, report); err != nil {
@@ -90,7 +122,7 @@ func TestUsageArchivesDedupeAndReconcileCosts(t *testing.T) {
 		t.Fatalf("unexpected raw archive files: %v, %v", rawFiles, err)
 	}
 	inventory := &usageInventory{}
-	job := NewUsageJob(nil, inventory, root, legacy, time.UTC, billing.NewArchive(root, "mcs123"), "")
+	job := NewUsageJob(nil, nil, inventory, root, legacy, time.UTC, billing.NewArchive(root, "mcs123"), "")
 	for _, run := range []time.Time{now, now.Add(time.Hour)} {
 		if err := job.runAt(ctx, run); err != nil {
 			t.Fatal(err)
@@ -104,7 +136,7 @@ func TestUsageArchivesDedupeAndReconcileCosts(t *testing.T) {
 	weekBefore := readUsage(t, weekly)
 	monthBefore := readUsage(t, monthly)
 	firstVM := weekBefore.VMs[0]
-	if len(weekBefore.VMs) != 2 || firstVM.VM.Name != "worker" || firstVM.Advice.Status != rightsizing.InsufficientData ||
+	if len(weekBefore.VMs) != 2 || firstVM.VM.Name != "worker" || firstVM.Advice.Status != rightsizing.ManualReview ||
 		firstVM.Workload.CPU.Samples != 2 || firstVM.Workload.CPU.Avg == nil || *firstVM.Workload.CPU.Avg != 42.5 ||
 		firstVM.Workload.RAM.Samples != 1 || firstVM.Workload.CPU.CoveragePercent >= 30 ||
 		*firstVM.Utilization.CPUIdle != 50 || *firstVM.Utilization.CPUHigh != 50 || len(firstVM.Workload.Raw) != 3 ||
@@ -174,7 +206,7 @@ func assertUsageTables(t *testing.T, stem string) {
 			t.Fatalf("different row %d: %v != %v", i, padded, csvRows[i])
 		}
 	}
-	for column, want := range map[string]string{"cpu_avg": "42.50", "cpu_p95": "76.25", "ram_avg": "55.00", "cost_total": "0.13", "recommendation": "INSUFFICIENT_DATA"} {
+	for column, want := range map[string]string{"cpu_avg": "42.50", "cpu_p95": "76.25", "ram_avg": "55.00", "cost_total": "0.13", "recommendation": "MANUAL_REVIEW"} {
 		i := slices.Index(csvRows[0], column)
 		if i < 0 || csvRows[1][i] != want {
 			t.Errorf("%s: expected %q in %v", column, want, csvRows[1])

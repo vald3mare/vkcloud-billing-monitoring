@@ -39,6 +39,7 @@ type Advice struct {
 	Reason         string           `json:"reason"`
 	RequiredVCPUs  int              `json:"required_vcpu,omitempty"`
 	RequiredRAMMiB float64          `json:"required_ram_mib,omitempty"`
+	Preliminary    bool             `json:"preliminary,omitempty"`
 	Recommended    *instance.Flavor `json:"recommended_flavor,omitempty"`
 }
 

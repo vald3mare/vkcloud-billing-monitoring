@@ -18,6 +18,7 @@ type usagePeriod struct {
 	stem       string
 	start, end time.Time
 	weekly     bool
+	open       bool
 }
 
 type usageOutput struct {
@@ -37,7 +38,16 @@ func (j *UsageJob) Generate(ctx context.Context, start, end time.Time, weekly bo
 }
 
 func (j *UsageJob) runAt(ctx context.Context, now time.Time) error {
-	return j.render(ctx, closedUsagePeriods(now.In(j.location)), false)
+	now = now.In(j.location)
+	periods := closedUsagePeriods(now)
+	if j.historical == nil {
+		return j.render(ctx, periods, false)
+	}
+	older, err := j.pendingPeriod(now, periods)
+	if older != nil {
+		periods = append(periods, *older)
+	}
+	return errors.Join(err, j.render(ctx, periods, false))
 }
 
 func (j *UsageJob) render(ctx context.Context, periods []usagePeriod, force bool) error {
@@ -88,7 +98,10 @@ func (j *UsageJob) outputFor(period usagePeriod) (usageOutput, error) {
 	if period.weekly {
 		output.writer = j.weekly
 	}
-	if j.costs == nil {
+	if j.historical != nil {
+		output.revision += "/history"
+	}
+	if j.costs == nil || period.open {
 		return output, nil
 	}
 	revision, err := j.costs.Revision(billing.ClosedPeriod(period.start, period.end), period.weekly)
@@ -105,6 +118,20 @@ func (j *UsageJob) writePeriod(ctx context.Context, output usageOutput, inventor
 	if err != nil {
 		return err
 	}
+	var historyIssues []string
+	if j.historical != nil {
+		var added bool
+		added, historyIssues, err = j.historical.fill(ctx, output.usagePeriod, inventory, summaries, NewArchiveWriter(j.archiveDir))
+		if err != nil {
+			return err
+		}
+		if added {
+			summaries, issues, err = history.ReadWorkload(ctx, j.archiveDir, j.legacyDir, output.start, output.end)
+			if err != nil {
+				return err
+			}
+		}
+	}
 	var costs *billing.Report
 	if output.hasCosts {
 		report, err := j.costs.Read(billing.ClosedPeriod(output.start, output.end), output.weekly)
@@ -114,18 +141,29 @@ func (j *UsageJob) writePeriod(ctx context.Context, output usageOutput, inventor
 		costs = &report
 	}
 	report := buildUsageReport(output.usagePeriod, inventory, summaries, flavors, costs, issues, j.management)
+	report.HistoryIssues = historyIssues
+	if inventoryErr != nil || len(historyIssues) > 0 {
+		report.Status = "partial"
+	}
 	if inventoryErr != nil {
 		report.InventoryIssue = inventoryErr.Error()
 	}
-	return output.writer.WriteTable(ctx, output.stem, output.revision, report, usageSheet(report))
+	revision := output.revision
+	if report.Status == "partial" && j.historical != nil {
+		revision += "/partial"
+	}
+	return output.writer.WriteTable(ctx, output.stem, revision, report, usageSheet(report))
 }
 
 func newUsagePeriod(start, end time.Time, weekly bool) usagePeriod {
 	stem := "vm-load-monthly-" + start.Format("2006-01")
+	open := !weekly && end.Before(start.AddDate(0, 1, 0))
 	if weekly {
 		stem = "vm-load-weekly-" + start.Format(time.DateOnly)
+	} else if open {
+		stem += "-partial"
 	}
-	return usagePeriod{stem: stem, start: start, end: end, weekly: weekly}
+	return usagePeriod{stem: stem, start: start, end: end, weekly: weekly, open: open}
 }
 
 func closedUsagePeriods(now time.Time) []usagePeriod {

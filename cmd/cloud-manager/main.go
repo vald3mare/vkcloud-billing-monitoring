@@ -120,7 +120,7 @@ func run(logger *slog.Logger) error {
 			Name:     "metrics",
 			Interval: cfg.Metrics.Schedule.Interval.Value(),
 			Timeout:  cfg.Metrics.Schedule.Timeout.Value(),
-			Job:      newUsageJob(cfg, snapshots, cloud, location),
+			Job:      newUsageJob(cfg, snapshots, cloud, location, logger),
 		})
 	}
 

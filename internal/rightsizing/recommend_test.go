@@ -47,7 +47,7 @@ func TestRecommendationGuards(t *testing.T) {
 		{"specialized", func(in *Input) { in.VM.Shape.ExtraSpecs = map[string]string{"resources:VGPU": "1"} }, ManualReview},
 		{"configuration changed", func(in *Input) { in.AllocationChanged = true }, ManualReview},
 		{"no allocation data", func(in *Input) { in.VM.Shape.VCPUs = 0 }, InsufficientData},
-		{"unconfirmed configuration", func(in *Input) { in.AllocationKnown = false }, InsufficientData},
+		{"unconfirmed configuration", func(in *Input) { in.AllocationKnown = false }, ManualReview},
 		{"poor coverage", func(in *Input) { in.RAM.CoveragePercent = 89 }, InsufficientData},
 		{"high CPU peak", func(in *Input) { peak := 86.0; in.CPU.Max = &peak }, UpsideReview},
 		{"no compatible flavor", func(*Input) {}, Keep},

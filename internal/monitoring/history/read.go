@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -53,6 +54,7 @@ func read(ctx context.Context, directories []string, start, end time.Time, vmIDs
 			return nil, nil, err
 		}
 		stamp := strings.TrimSuffix(strings.TrimPrefix(name, "metrics-"), ".json")
+		stamp, _, _ = strings.Cut(stamp, "-")
 		first := start
 		if workload {
 			first = start.AddDate(0, 0, -1)
@@ -86,7 +88,7 @@ func read(ctx context.Context, directories []string, start, end time.Time, vmIDs
 			issues = append(issues, name)
 			continue
 		}
-		addSnapshot(byVM, snapshot, step, start, end, vmIDs == nil)
+		addSnapshot(byVM, snapshot, step, start, end, vmIDs == nil, workload)
 	}
 
 	for id := range allocations {
@@ -177,7 +179,7 @@ func readSnapshot(path string) (monitoring.Report, error) {
 	return snapshot, err
 }
 
-func addSnapshot(byVM map[string]map[seriesKey]*archivedSeries, snapshot monitoring.Report, step time.Duration, start, end time.Time, allVMs bool) {
+func addSnapshot(byVM map[string]map[seriesKey]*archivedSeries, snapshot monitoring.Report, step time.Duration, start, end time.Time, allVMs, workload bool) {
 	from, to := float64(start.Unix()), float64(end.Unix())
 	for _, result := range snapshot.Results {
 		for _, series := range result.Series {
@@ -196,23 +198,17 @@ func addSnapshot(byVM map[string]map[seriesKey]*archivedSeries, snapshot monitor
 				byVM[id] = vm
 			}
 			labels, _ := json.Marshal(series.Labels)
-			expression := result.Query.Expression
-			switch result.Query.Name {
-			case monitoring.CPUUsagePercent:
-				if result.Query.Namespace == "mcs/vm" && strings.Contains(expression, "cpu_usage_idle") &&
-					!strings.Contains(expression, "cpu_usage_user") && !strings.Contains(expression, "cpu_usage_system") {
-					expression = result.Query.Name
-				}
-			case monitoring.RAMUsagePercent, monitoring.RAMAvailablePercent, monitoring.SwapUsagePercent:
-				if result.Query.Namespace == "mcs/vm" && canonicalMemoryQuery(result.Query) {
-					expression = result.Query.Name
-				}
+			query := result.Query
+			expression := query.Expression
+			if metric := workloadMetric(query, series); metric != "" &&
+				(workload || (metric == query.Name && query.Namespace == "mcs/vm")) {
+				query.Name, expression = metric, metric
 			}
-			key := seriesKey{result.Query.Namespace, expression, string(labels)}
+			key := seriesKey{query.Namespace, expression, string(labels)}
 			history := vm[key]
 			if history == nil {
 				history = &archivedSeries{
-					query: result.Query, labels: series.Labels, step: step, points: make(map[float64]string),
+					query: query, labels: series.Labels, step: step, points: make(map[float64]string),
 				}
 				vm[key] = history
 			}
@@ -229,16 +225,39 @@ func addSnapshot(byVM map[string]map[seriesKey]*archivedSeries, snapshot monitor
 	}
 }
 
-func canonicalMemoryQuery(query monitoring.Query) bool {
-	switch query.Name {
-	case monitoring.RAMUsagePercent:
-		return strings.Contains(query.Expression, "mem_used_percent")
-	case monitoring.RAMAvailablePercent:
-		return strings.Contains(query.Expression, "mem_available_percent")
-	case monitoring.SwapUsagePercent:
-		return strings.Contains(query.Expression, "swap_used_percent")
+var rawMemoryUsage = regexp.MustCompile(`^\s*(avg\s+by\s*\(\s*vm_uuid\s*\)\s*\(\s*)?mem_used_percent\s*(\{[^}]*\})?\s*\)?\s*$`)
+
+func workloadMetric(query monitoring.Query, series monitoring.Series) string {
+	expression := query.Expression
+	if rawMemoryUsage.MatchString(expression) {
+		return monitoring.RAMUsagePercent
 	}
-	return false
+	if query.Namespace != "mcs/vm" {
+		return ""
+	}
+	switch query.Name {
+	case monitoring.CPUUsagePercent:
+		if strings.Contains(expression, "cpu_usage_idle") && !strings.Contains(expression, "cpu_usage_user") &&
+			!strings.Contains(expression, "cpu_usage_system") {
+			return monitoring.CPUUsagePercent
+		}
+	case monitoring.RAMUsagePercent:
+		if strings.Contains(expression, "mem_used_percent") {
+			return monitoring.RAMUsagePercent
+		}
+	case monitoring.RAMAvailablePercent:
+		if strings.Contains(expression, "mem_available_percent") {
+			return monitoring.RAMAvailablePercent
+		}
+	case monitoring.SwapUsagePercent:
+		if strings.Contains(expression, "swap_used_percent") {
+			return monitoring.SwapUsagePercent
+		}
+	}
+	if query.Name == "memory" && series.Labels["__name__"] == "mem_used_percent" {
+		return monitoring.RAMUsagePercent
+	}
+	return ""
 }
 
 func summarizeHistory(series map[seriesKey]*archivedSeries, start, end time.Time, archiveIssues bool) *Summary {

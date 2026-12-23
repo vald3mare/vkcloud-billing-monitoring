@@ -2,6 +2,7 @@ package reporting
 
 import (
 	"context"
+	"log/slog"
 	"path/filepath"
 	"time"
 
@@ -21,11 +22,23 @@ type vmInventory interface {
 	ComputeInventory(ctx context.Context) ([]instance.InventoryVM, []instance.Flavor, error)
 }
 
+type rangeSource interface {
+	QueryRange(ctx context.Context, query monitoring.RangeQuery) ([]monitoring.Series, error)
+}
+
+type HistoricalMetrics struct {
+	source rangeSource
+	step   time.Duration
+	logger *slog.Logger
+}
+
 type UsageJob struct {
 	snapshots  monitoring.Collector
+	historical *HistoricalMetrics
 	inventory  vmInventory
 	archiveDir string
 	legacyDir  string
+	computeDir string
 	weekly     *reporting.Writer
 	monthly    *reporting.Writer
 	location   *time.Location
@@ -36,12 +49,15 @@ type UsageJob struct {
 type UsageReport struct {
 	Start          time.Time          `json:"start"`
 	EndExclusive   time.Time          `json:"end_exclusive"`
+	Status         string             `json:"status"`
+	PeriodOpen     bool               `json:"period_open,omitempty"`
 	Policy         rightsizing.Policy `json:"policy"`
 	IdleCPU        int                `json:"idle_cpu_percent"`
 	HighLoad       int                `json:"high_load_percent"`
 	VMs            []VMUsage          `json:"vms"`
 	Unattributed   *billing.Cost      `json:"unattributed,omitempty"`
 	ArchiveIssues  []string           `json:"archive_issues,omitempty"`
+	HistoryIssues  []string           `json:"history_issues,omitempty"`
 	InventoryIssue string             `json:"inventory_issue,omitempty"`
 }
 
@@ -63,11 +79,16 @@ func RawDirectory(root string) string {
 	return filepath.Join(root, "compute", "raw")
 }
 
-func NewUsageJob(snapshots monitoring.Collector, inventory vmInventory, root, legacyDir string, location *time.Location, costs *billing.Archive, management string) *UsageJob {
+func NewHistoricalMetrics(source rangeSource, step time.Duration, logger *slog.Logger) *HistoricalMetrics {
+	return &HistoricalMetrics{source: source, step: max(step, time.Second), logger: logger}
+}
+
+func NewUsageJob(snapshots monitoring.Collector, historical *HistoricalMetrics, inventory vmInventory, root, legacyDir string, location *time.Location, costs *billing.Archive, management string) *UsageJob {
 	return &UsageJob{
-		snapshots: snapshots, inventory: inventory, archiveDir: RawDirectory(root), legacyDir: legacyDir,
-		weekly:   reporting.NewWriter(filepath.Join(root, "compute", "weekly")),
-		monthly:  reporting.NewWriter(filepath.Join(root, "compute", "monthly")),
-		location: location, costs: costs, management: management,
+		snapshots: snapshots, historical: historical, inventory: inventory, archiveDir: RawDirectory(root), legacyDir: legacyDir,
+		computeDir: filepath.Join(root, "compute"),
+		weekly:     reporting.NewWriter(filepath.Join(root, "compute", "weekly")),
+		monthly:    reporting.NewWriter(filepath.Join(root, "compute", "monthly")),
+		location:   location, costs: costs, management: management,
 	}
 }

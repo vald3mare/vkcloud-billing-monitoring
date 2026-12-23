@@ -2,6 +2,7 @@ package reporting
 
 import (
 	"cmp"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -17,8 +18,12 @@ import (
 func buildUsageReport(period usagePeriod, inventory map[string]instance.InventoryVM, summaries map[string]*history.Summary, flavors []instance.Flavor, costs *billing.Report, issues []string, management string) UsageReport {
 	report := UsageReport{
 		Start: period.start, EndExclusive: period.end, Policy: rightsizing.DefaultPolicy(),
+		Status: "complete", PeriodOpen: period.open,
 		IdleCPU: history.IdleCPUPercent, HighLoad: history.HighLoadPercent,
 		VMs: []VMUsage{}, ArchiveIssues: issues,
+	}
+	if period.open || len(issues) > 0 {
+		report.Status = "partial"
 	}
 	seen := make(map[string]bool, len(inventory)+len(summaries))
 	for id := range inventory {
@@ -52,6 +57,9 @@ func buildUsageReport(period usagePeriod, inventory map[string]instance.Inventor
 			for _, metric := range summary.Series {
 				row.Hostname = cmp.Or(row.Hostname, metric.Labels["hostname"], metric.Labels["host"])
 			}
+		}
+		if present && (row.Workload.CPU.CoveragePercent < 100 || row.Workload.RAM.CoveragePercent < 100) {
+			report.Status = "partial"
 		}
 		if billed, ok := byVM[id]; ok {
 			row.VM.Name = cmp.Or(row.VM.Name, billed.Name)
@@ -102,6 +110,11 @@ func usageSheet(report UsageReport) reporting.Sheet {
 		if row.Advice.Recommended != nil {
 			recommended = *row.Advice.Recommended
 		}
+		calculatedCPU, calculatedRAM := positive(recommended.VCPUs), gib(recommended.RAMMiB)
+		if row.Advice.Preliminary {
+			calculatedCPU = positive(row.Advice.RequiredVCPUs)
+			calculatedRAM = gib(int(math.Ceil(row.Advice.RequiredRAMMiB)))
+		}
 		var total, money, bonus any
 		if row.Cost != nil {
 			total = reporting.DecimalCell(row.Cost.Total.String())
@@ -109,8 +122,8 @@ func usageSheet(report UsageReport) reporting.Sheet {
 			bonus = reporting.DecimalCell(row.Cost.Bonus.String())
 		}
 		values := []any{
-			row.VM.Name, positive(row.VM.Shape.VCPUs), positive(recommended.VCPUs),
-			gib(row.VM.Shape.RAMMiB), gib(recommended.RAMMiB), recommended.Name, string(row.Advice.Status), row.Advice.Reason,
+			row.VM.Name, positive(row.VM.Shape.VCPUs), calculatedCPU,
+			gib(row.VM.Shape.RAMMiB), calculatedRAM, recommended.Name, string(row.Advice.Status), row.Advice.Reason,
 			total, money, bonus,
 		}
 		values = append(values, utilizationValues(row.Workload.CPU)...)
@@ -123,7 +136,15 @@ func usageSheet(report UsageReport) reporting.Sheet {
 		)
 		sheet.Rows = append(sheet.Rows, values)
 	}
-	sheet.Footer = [][]any{{"Период", report.Start.Format(time.DateOnly) + " — " + report.EndExclusive.AddDate(0, 0, -1).Format(time.DateOnly), report.Start.Location().String()}}
+	label := "Период"
+	end := report.EndExclusive.AddDate(0, 0, -1).Format(time.DateOnly)
+	if report.Status == "partial" {
+		label += " (partial)"
+	}
+	if report.PeriodOpen {
+		end = report.EndExclusive.Format(time.DateTime)
+	}
+	sheet.Footer = [][]any{{label, report.Start.Format(time.DateOnly) + " — " + end, report.Start.Location().String()}}
 	if report.Unattributed != nil {
 		sheet.Footer = append(sheet.Footer, []any{"Непривязанные расходы", nil, nil, nil, nil, nil, nil, nil, reporting.DecimalCell(report.Unattributed.Total.String())})
 	}

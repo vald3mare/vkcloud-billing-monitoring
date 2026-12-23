@@ -18,13 +18,17 @@ import (
 	"cloud-manager/internal/vkcloud"
 )
 
-func newUsageJob(cfg config.Config, snapshots monitoring.Collector, cloud *vkcloud.Client, location *time.Location) *reporting.UsageJob {
+func newUsageJob(cfg config.Config, snapshots monitoring.Collector, cloud *vkcloud.Client, location *time.Location, logger *slog.Logger) *reporting.UsageJob {
 	root := reportRoot(cfg)
 	var costs *billing.Archive
 	if cfg.Billing.Enabled {
 		costs = billing.NewArchive(root, cfg.Billing.ProjectPID)
 	}
-	return reporting.NewUsageJob(snapshots, cloud, root, cfg.Metrics.OutputDir, location, costs, cfg.Instances.ManagementID)
+	var historical *reporting.HistoricalMetrics
+	if cfg.Metrics.Endpoint != "" {
+		historical = reporting.NewHistoricalMetrics(cloud, cfg.Metrics.Step.Value(), logger)
+	}
+	return reporting.NewUsageJob(snapshots, historical, cloud, root, cfg.Metrics.OutputDir, location, costs, cfg.Instances.ManagementID)
 }
 
 func reportRoot(cfg config.Config) string {
@@ -35,6 +39,10 @@ func reportRoot(cfg config.Config) string {
 }
 
 func runCalendarReport(logger *slog.Logger, path, value string, weekly, check bool) error {
+	return runCalendarReportAt(logger, path, value, weekly, check, time.Now(), &http.Client{Timeout: 45 * time.Second})
+}
+
+func runCalendarReportAt(logger *slog.Logger, path, value string, weekly, check bool, now time.Time, httpClient *http.Client) error {
 	cfg, err := config.Load(path)
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
@@ -43,7 +51,7 @@ func runCalendarReport(logger *slog.Logger, path, value string, weekly, check bo
 	if err != nil {
 		return err
 	}
-	start, end, err := parseReportPeriod(value, weekly, location, time.Now())
+	start, end, err := parseReportPeriod(value, weekly, location, now)
 	if err != nil {
 		return err
 	}
@@ -51,27 +59,28 @@ func runCalendarReport(logger *slog.Logger, path, value string, weekly, check bo
 		logger.Info("report configuration valid")
 		return nil
 	}
-	cloud, err := vkcloud.NewClient(&http.Client{Timeout: 45 * time.Second}, vkcloud.CredentialsFromEnv(""))
+	cloud, err := vkcloud.NewClient(httpClient, vkcloud.CredentialsFromEnv(cfg.Metrics.Endpoint))
 	if err != nil {
 		return err
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	ctx, cancel := context.WithTimeout(ctx, max(5*time.Minute, cfg.Metrics.Schedule.Timeout.Value()+cfg.Billing.Schedule.Timeout.Value()))
-	defer cancel()
-
 	var costErr error
 	if cfg.Billing.Enabled {
+		billingCtx, cancel := context.WithTimeout(ctx, cfg.Billing.Schedule.Timeout.Value())
 		costs, err := newBillingCollector(cfg, cloud, location)
 		if err != nil {
 			costErr = err
 		} else if weekly {
-			costErr = costs.RunWeek(ctx, value)
+			costErr = costs.RunWeek(billingCtx, value)
 		} else {
-			costErr = costs.RunMonth(ctx, value)
+			costErr = costs.RunMonth(billingCtx, value)
 		}
+		cancel()
 	}
-	job := newUsageJob(cfg, nil, cloud, location)
+	ctx, cancel := context.WithTimeout(ctx, max(5*time.Minute, cfg.Metrics.Schedule.Timeout.Value()))
+	defer cancel()
+	job := newUsageJob(cfg, nil, cloud, location, logger)
 	return errors.Join(costErr, job.Generate(ctx, start, end, weekly))
 }
 
@@ -91,7 +100,16 @@ func parseReportPeriod(value string, weekly bool, location *time.Location, now t
 		start, end = month, month.AddDate(0, 1, 0)
 	}
 	if end.After(now) {
-		return time.Time{}, time.Time{}, fmt.Errorf("report period is still open")
+		if weekly {
+			return time.Time{}, time.Time{}, fmt.Errorf("report week is still open")
+		}
+		if !start.Before(now) {
+			return time.Time{}, time.Time{}, fmt.Errorf("report month has no elapsed time")
+		}
+		end = now.In(location).Truncate(time.Second)
+		if !start.Before(end) {
+			return time.Time{}, time.Time{}, fmt.Errorf("report month has no elapsed time")
+		}
 	}
 	return start, end, nil
 }
