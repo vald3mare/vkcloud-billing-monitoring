@@ -88,12 +88,12 @@ func TestWriter(t *testing.T) {
 		t.Fatal(err)
 	}
 	files, err := os.ReadDir(dir)
-	if err != nil || len(files) != 2 {
-		t.Fatalf("expected only the two reports, got %v: %v", files, err)
+	if err != nil || len(files) != 3 {
+		t.Fatalf("expected exactly three report files, got %v: %v", files, err)
 	}
 }
 
-func TestWriterRollsBackCSVOnJSONPublishFailure(t *testing.T) {
+func TestWriterRollsBackSidecarsOnJSONPublishFailure(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
 		hadPrevious bool
@@ -105,13 +105,15 @@ func TestWriterRollsBackCSVOnJSONPublishFailure(t *testing.T) {
 			dir := t.TempDir()
 			end := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
 			jsonPath := filepath.Join(dir, "metrics-20261222T120000Z.json")
-			csvPath := filepath.Join(dir, "summary-20261222T120000Z.csv")
+			names := []string{"summary-20261222T120000Z.csv", "summary-20261222T120000Z.xlsx"}
 			if err := os.Mkdir(jsonPath, 0700); err != nil {
 				t.Fatal(err)
 			}
 			if tc.hadPrevious {
-				if err := os.WriteFile(csvPath, []byte("previous CSV"), 0600); err != nil {
-					t.Fatal(err)
+				for _, name := range names {
+					if err := os.WriteFile(filepath.Join(dir, name), []byte(name), 0600); err != nil {
+						t.Fatal(err)
+					}
 				}
 			}
 
@@ -119,13 +121,15 @@ func TestWriterRollsBackCSVOnJSONPublishFailure(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), "publish JSON") {
 				t.Fatalf("expected a JSON publish failure, got %v", err)
 			}
-			actual, err := os.ReadFile(csvPath)
-			if tc.hadPrevious {
-				if err != nil || string(actual) != "previous CSV" {
-					t.Fatalf("previous CSV was lost: %q, %v", actual, err)
+			for _, name := range names {
+				actual, err := os.ReadFile(filepath.Join(dir, name))
+				if tc.hadPrevious {
+					if err != nil || string(actual) != name {
+						t.Fatalf("previous %s was lost: %q, %v", name, actual, err)
+					}
+				} else if !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("%s was published without JSON: %v", name, err)
 				}
-			} else if !errors.Is(err, os.ErrNotExist) {
-				t.Fatalf("CSV was published without JSON: %v", err)
 			}
 			staged, err := filepath.Glob(filepath.Join(dir, ".reports-*"))
 			if err != nil || len(staged) != 0 {

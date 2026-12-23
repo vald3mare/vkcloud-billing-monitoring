@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 func (w *Writer) Exists(jsonName, csvName string) (bool, error) {
@@ -28,7 +29,7 @@ func (w *Writer) Exists(jsonName, csvName string) (bool, error) {
 	return true, nil
 }
 
-func (w *Writer) Write(ctx context.Context, jsonName, csvName string, report any, encodeCSV func(io.Writer) error) (string, error) {
+func (w *Writer) Write(ctx context.Context, jsonName string, report any, outputs ...Output) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
@@ -48,11 +49,19 @@ func (w *Writer) Write(ctx context.Context, jsonName, csvName string, report any
 	}); err != nil {
 		return "", fmt.Errorf("write JSON: %w", err)
 	}
-	if err := writeFile(filepath.Join(staging, csvName), encodeCSV); err != nil {
-		return "", fmt.Errorf("write CSV: %w", err)
+	names := make([]string, 0, len(outputs)+1)
+	for _, output := range outputs {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		if err := writeFile(filepath.Join(staging, output.Name), output.Encode); err != nil {
+			return "", fmt.Errorf("write %s: %w", reportFormat(output.Name), err)
+		}
+		names = append(names, output.Name)
 	}
 
-	if err := w.publish(ctx, staging, jsonName, csvName); err != nil {
+	names = append(names, jsonName)
+	if err := w.publish(ctx, staging, names); err != nil {
 		return "", err
 	}
 	return filepath.Join(w.directory, jsonName), nil
@@ -67,34 +76,50 @@ func writeFile(path string, encode func(io.Writer) error) error {
 	return errors.Join(err, file.Close())
 }
 
-func (w *Writer) publish(ctx context.Context, staging, jsonName, csvName string) error {
+func (w *Writer) publish(ctx context.Context, staging string, names []string) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 
-	csvPath := filepath.Join(w.directory, csvName)
-	backup := filepath.Join(staging, "previous.csv")
-	backupErr := os.Link(csvPath, backup)
-	if backupErr != nil && !errors.Is(backupErr, os.ErrNotExist) {
-		return fmt.Errorf("preserve previous CSV: %w", backupErr)
-	}
-	if err := os.Rename(filepath.Join(staging, csvName), csvPath); err != nil {
-		return fmt.Errorf("publish CSV: %w", err)
-	}
-	if err := os.Rename(filepath.Join(staging, jsonName), filepath.Join(w.directory, jsonName)); err != nil {
-		publishErr := fmt.Errorf("publish JSON: %w", err)
-		var rollbackErr error
-		if backupErr == nil {
-			rollbackErr = os.Rename(backup, csvPath)
-		} else {
-			rollbackErr = os.Remove(csvPath)
+	backups := make([]string, len(names)-1)
+	for i, name := range names[:len(names)-1] {
+		backup := filepath.Join(staging, "previous-"+name)
+		if err := os.Link(filepath.Join(w.directory, name), backup); err == nil {
+			backups[i] = backup
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("preserve previous %s: %w", reportFormat(name), err)
 		}
-		if rollbackErr != nil {
-			return errors.Join(publishErr, fmt.Errorf("restore CSV: %w", rollbackErr))
+	}
+
+	for i, name := range names {
+		path := filepath.Join(w.directory, name)
+		if err := os.Rename(filepath.Join(staging, name), path); err != nil {
+			publishErr := fmt.Errorf("publish %s: %w", reportFormat(name), err)
+			return errors.Join(publishErr, w.restore(names[:i], backups[:i]))
 		}
-		return publishErr
 	}
 	return nil
+}
+
+func (w *Writer) restore(names, backups []string) error {
+	var failures []error
+	for i := len(names) - 1; i >= 0; i-- {
+		path := filepath.Join(w.directory, names[i])
+		var err error
+		if backups[i] != "" {
+			err = os.Rename(backups[i], path)
+		} else {
+			err = os.Remove(path)
+		}
+		if err != nil {
+			failures = append(failures, fmt.Errorf("restore %s: %w", reportFormat(names[i]), err))
+		}
+	}
+	return errors.Join(failures...)
+}
+
+func reportFormat(name string) string {
+	return strings.ToUpper(strings.TrimPrefix(filepath.Ext(name), "."))
 }

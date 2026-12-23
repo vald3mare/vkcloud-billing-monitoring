@@ -12,7 +12,7 @@ import (
 	"cloud-manager/internal/billing"
 )
 
-func TestWriteReplacesReportPairAndKeepsOneRowPerVM(t *testing.T) {
+func TestWriteReplacesReportsAndKeepsOneCSVRowPerVM(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
 	writer := NewWriter(dir)
@@ -40,8 +40,8 @@ func TestWriteReplacesReportPairAndKeepsOneRowPerVM(t *testing.T) {
 		t.Fatalf("monthly pair was not found: %t, %v", found, err)
 	}
 	entries, err := os.ReadDir(dir)
-	if err != nil || len(entries) != 4 {
-		t.Fatalf("expected two report pairs: %v, %v", entries, err)
+	if err != nil || len(entries) != 6 {
+		t.Fatalf("expected two sets of three report files: %v, %v", entries, err)
 	}
 	body, err := os.ReadFile(filepath.Join(dir, "monthly-2026-12.json"))
 	if err != nil {
